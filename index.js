@@ -91,7 +91,11 @@ async function startPolling() {
       await sleep(1500);
 
     } catch (error) {
-      console.error("Polling error:", error.message);
+      console.error("Polling error:", {
+  message: error.message,
+  cause: error.cause?.message,
+  code: error.cause?.code
+});
       await sleep(5000);
     }
   }
