@@ -3,30 +3,34 @@ const express = require("express");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const TOKEN = process.env.RUBIKA_TOKEN;
+
+app.use(express.json());
 
 app.get("/", (req, res) => {
-  res.send("VODKA BOT - ROYAL EDITION");
+  res.send("VODKA BOT - ROYAL EDITION 👑");
 });
 
 app.get("/status", (req, res) => {
   res.json({
     bot: "VODKA BOT",
-    status: "online"
+    server: "online"
   });
 });
 
-app.get("/test-bot", async (req, res) => {
-  try {
-    if (!TOKEN) {
-      return res.status(500).json({
-        status: "error",
-        message: "RUBIKA_TOKEN is missing"
-      });
-    }
+// Test Rubika connection
+app.get("/test-rubika", async (req, res) => {
+  const token = process.env.RUBIKA_TOKEN;
 
+  if (!token) {
+    return res.status(500).json({
+      status: "error",
+      message: "RUBIKA_TOKEN موجود نیست"
+    });
+  }
+
+  try {
     const response = await fetch(
-      `https://messengerg2b1.iranlms.ir/v3/${TOKEN}/getMe`,
+      `https://messengerg2b1.iranlms.ir/v3/${token}/getMe`,
       {
         method: "POST",
         headers: {
@@ -36,21 +40,32 @@ app.get("/test-bot", async (req, res) => {
       }
     );
 
-    const data = await response.json();
+    const result = await response.json();
 
-    res.json({
-      status: "checked",
-      result: data
+    if (response.ok && result.status === "OK") {
+      return res.json({
+        status: "success",
+        message: "اتصال به روبیکا موفق بود 👑",
+        bot: result.data
+      });
+    }
+
+    return res.status(502).json({
+      status: "error",
+      message: "روبیکا درخواست را تأیید نکرد",
+      http_status: response.status,
+      rubika_response: result
     });
 
   } catch (error) {
-    res.status(500).json({
+    return res.status(502).json({
       status: "error",
-      message: "Connection failed"
+      message: "خطا در ارتباط با روبیکا",
+      detail: error.message
     });
   }
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log("VODKA BOT server started");
+  console.log("VODKA BOT server started on port " + PORT);
 });
