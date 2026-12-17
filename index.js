@@ -70,7 +70,7 @@ async function startPolling() {
       offsetId = result.next_offset_id || offsetId;
 
     } catch (error) {
-      console.error("Polling error:", error.message);
+      console.error("Polling error:", error.message, error.cause);
       await new Promise(resolve => setTimeout(resolve, 5000));
     }
   }
