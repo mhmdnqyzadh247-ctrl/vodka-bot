@@ -8,9 +8,14 @@ const PORT = process.env.PORT || 3000;
 const TOKEN = process.env.RUBIKA_TOKEN;
 const CONTROL_SECRET = process.env.CONTROL_SECRET;
 
+const JSONBIN_BIN_ID = process.env.JSONBIN_BIN_ID;
+const JSONBIN_ACCESS_KEY = process.env.JSONBIN_ACCESS_KEY;
+
 const API = "https://botapi.rubika.ir/v3";
+const JSONBIN_API = "https://api.jsonbin.io/v3";
 
 app.use(express.json({ limit: "100kb" }));
+
 const APP_ORIGIN = "https://appassets.androidplatform.net";
 
 app.use((req, res, next) => {
@@ -21,7 +26,10 @@ app.use((req, res, next) => {
       "Access-Control-Allow-Headers",
       "Content-Type, X-Control-Secret"
     );
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Methods",
+      "GET, POST, OPTIONS"
+    );
   }
 
   if (req.method === "OPTIONS") {
@@ -30,19 +38,27 @@ app.use((req, res, next) => {
 
   next();
 });
+
+// ==============================
+// RUBIKA API
+// ==============================
+
 async function rubika(method, data = {}) {
   if (!TOKEN) {
     throw new Error("RUBIKA_TOKEN is missing");
   }
 
-  const response = await fetch(`${API}/${TOKEN}/${method}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(data),
-    signal: AbortSignal.timeout(20000)
-  });
+  const response = await fetch(
+    `${API}/${TOKEN}/${method}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(20000)
+    }
+  );
 
   const result = await response.json();
 
@@ -53,6 +69,10 @@ async function rubika(method, data = {}) {
   return result.data;
 }
 
+// ==============================
+// BOT STATE
+// ==============================
+
 let offsetId = null;
 let pollingEnabled = false;
 let pollingLoopRunning = false;
@@ -61,6 +81,10 @@ let lastUpdateAt = null;
 
 const sleep = ms =>
   new Promise(resolve => setTimeout(resolve, ms));
+
+// ==============================
+// ADMIN SECURITY
+// ==============================
 
 function authorized(req) {
   if (!CONTROL_SECRET) return false;
@@ -94,9 +118,17 @@ function requireControlSecret(req, res, next) {
   next();
 }
 
+// ==============================
+// HOME
+// ==============================
+
 app.get("/", (req, res) => {
   res.send("VODKA BOT - ROYAL EDITION");
 });
+
+// ==============================
+// STATUS
+// ==============================
 
 app.get("/status", (req, res) => {
   res.json({
@@ -110,6 +142,10 @@ app.get("/status", (req, res) => {
   });
 });
 
+// ==============================
+// RUBIKA TEST
+// ==============================
+
 app.get("/test-rubika", async (req, res) => {
   try {
     const bot = await rubika("getMe");
@@ -120,43 +156,64 @@ app.get("/test-rubika", async (req, res) => {
       bot
     });
   } catch (error) {
+    console.error("Rubika test failed:", error.message);
+
     res.status(502).json({
       status: "error",
-      message: "اتصال به روبیکا ناموفق بود.",
-      detail: error.message
+      message: "اتصال به روبیکا ناموفق بود."
     });
   }
 });
 
-app.post("/control/start", requireControlSecret, (req, res) => {
-  if (!TOKEN) {
-    return res.status(503).json({
-      status: "error",
-      message: "Token missing"
+// ==============================
+// START BOT
+// ==============================
+
+app.post(
+  "/control/start",
+  requireControlSecret,
+  (req, res) => {
+    if (!TOKEN) {
+      return res.status(503).json({
+        status: "error",
+        message: "Token missing"
+      });
+    }
+
+    pollingEnabled = true;
+    lastPollingError = null;
+
+    if (!pollingLoopRunning) {
+      void runPollingLoop();
+    }
+
+    res.json({
+      status: "success",
+      botEnabled: true
     });
   }
+);
 
-  pollingEnabled = true;
-  lastPollingError = null;
+// ==============================
+// STOP BOT
+// ==============================
 
-  if (!pollingLoopRunning) {
-    void runPollingLoop();
+app.post(
+  "/control/stop",
+  requireControlSecret,
+  (req, res) => {
+    pollingEnabled = false;
+
+    res.json({
+      status: "success",
+      botEnabled: false
+    });
   }
+);
 
-  res.json({
-    status: "success",
-    botEnabled: true
-  });
-});
-
-app.post("/control/stop", requireControlSecret, (req, res) => {
-  pollingEnabled = false;
-
-  res.json({
-    status: "success",
-    botEnabled: false
-  });
-});
+// ==============================
+// HANDLE MESSAGES
+// ==============================
 
 async function handleMessage(update) {
   const msg = update.new_message;
@@ -175,26 +232,29 @@ async function handleMessage(update) {
     text: messageText
   });
 
-  if (!chatId || !msg.message_id) {
-    console.error("Message is missing chat_id or message_id");
-    return;
-  }
+  if (!chatId || !msg.message_id) return;
 
-  if (messageText === "بات" || messageText === "/start") {
+  if (
+    messageText === "بات" ||
+    messageText === "/start"
+  ) {
     try {
-      const result = await rubika("sendMessage", {
+      await rubika("sendMessage", {
         chat_id: chatId,
         text: "سلام! 👑\nVODKA BOT فعاله و آماده خدمته.",
         reply_to_message_id: msg.message_id
       });
 
-      console.log("Reply sent successfully", result);
-
+      console.log("Reply sent successfully");
     } catch (error) {
       console.error("Reply error:", error.message);
     }
   }
 }
+
+// ==============================
+// POLLING
+// ==============================
 
 async function runPollingLoop() {
   if (pollingLoopRunning || !TOKEN) return;
@@ -212,7 +272,10 @@ async function runPollingLoop() {
           payload.offset_id = offsetId;
         }
 
-        const result = await rubika("getUpdates", payload);
+        const result = await rubika(
+          "getUpdates",
+          payload
+        );
 
         for (const update of result.updates || []) {
           await handleMessage(update);
@@ -222,7 +285,6 @@ async function runPollingLoop() {
         lastPollingError = null;
 
         await sleep(1200);
-
       } catch (error) {
         lastPollingError = error.message;
 
@@ -231,7 +293,6 @@ async function runPollingLoop() {
         await sleep(4000);
       }
     }
-
   } finally {
     pollingLoopRunning = false;
 
@@ -243,7 +304,109 @@ async function runPollingLoop() {
   }
 }
 
+// ==============================
+// JSONBIN CONFIGURATION
+// ==============================
+
+function checkJsonBinConfig() {
+  if (!JSONBIN_BIN_ID || !JSONBIN_ACCESS_KEY) {
+    throw new Error("JSONBin environment variables missing");
+  }
+}
+
+// ==============================
+// LOAD GROUP SETTINGS
+// ==============================
+
+async function loadGroupSettings() {
+  checkJsonBinConfig();
+
+  const response = await fetch(
+    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`,
+    {
+      headers: {
+        "X-Access-Key": JSONBIN_ACCESS_KEY
+      },
+      signal: AbortSignal.timeout(15000)
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error("JSONBin read failed: " + response.status);
+  }
+
+  const data = await response.json();
+
+  return data.record?.groups || {};
+}
+
+// ==============================
+// SAVE GROUP SETTINGS
+// ==============================
+
+async function saveGroupSettings(groups) {
+  checkJsonBinConfig();
+
+  const response = await fetch(
+    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}`,
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Access-Key": JSONBIN_ACCESS_KEY
+      },
+      body: JSON.stringify({
+        bot: "VODKA BOT",
+        server: "online",
+        groups
+      }),
+      signal: AbortSignal.timeout(15000)
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error("JSONBin save failed: " + response.status);
+  }
+
+  return await response.json();
+}
+
+// ==============================
+// JSONBIN TEST
+// READ ONLY - DOES NOT CHANGE DATA
+// ==============================
+
+app.get(
+  "/test-jsonbin",
+  requireControlSecret,
+  async (req, res) => {
+    try {
+      const groups = await loadGroupSettings();
+
+      res.json({
+        status: "success",
+        message: "JSONBin connected successfully",
+        groupsCount: Object.keys(groups).length
+      });
+    } catch (error) {
+      console.error("JSONBin test failed:", error.message);
+
+      res.status(500).json({
+        status: "error",
+        message: "JSONBin connection failed"
+      });
+    }
+  }
+);
+
+// ==============================
+// SERVER START
+// ==============================
+
 app.listen(PORT, "0.0.0.0", () => {
-  console.log("VODKA BOT server started on port " + PORT);
+  console.log(
+    "VODKA BOT server started on port " + PORT
+  );
+
   console.log("Bot polling is initially stopped.");
 });
