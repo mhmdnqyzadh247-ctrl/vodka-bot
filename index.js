@@ -7,7 +7,7 @@ const TOKEN = process.env.RUBIKA_TOKEN;
 
 app.use(express.json());
 
-const API = "https://messengerg2b1.iranlms.ir/v3";
+const API = "https://botapi.rubika.ir/v3";
 
 async function rubika(method, data = {}) {
   if (!TOKEN) throw new Error("RUBIKA_TOKEN missing");
