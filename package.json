@@ -1,0 +1,12 @@
+{
+  "name": "vodka-bot",
+  "version": "1.0.0",
+  "description": "VODKA BOT ROYAL EDITION",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
