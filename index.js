@@ -165,7 +165,39 @@ async function runPollingLoop() {
 
         const result = await rubika("getUpdates", payload);
 
-        for (const update of result.updates || []) {
+        
+for (const update of result.updates || []) {
+  const msg = update.new_message;
+
+  if (!msg) continue;
+
+  lastUpdateAt = new Date().toISOString();
+
+  const chatId = update.chat_id || msg.chat_id;
+  const messageText = String(msg.text || "").trim();
+
+  console.log("New message received", {
+    chat_id: chatId,
+    message_id: msg.message_id,
+    sender_id: msg.sender_id,
+    text: messageText
+  });
+
+  if (messageText === "بات" || messageText === "/start") {
+    try {
+      await rubika("sendMessage", {
+        chat_id: chatId,
+        text: "سلام! 👑\nVODKA BOT فعاله و آماده خدمته.",
+        reply_to_message_id: msg.message_id
+      });
+
+      console.log("Reply sent successfully");
+    } catch (error) {
+      console.error("Reply error:", error.message);
+    }
+  }
+}
+
           const msg = update.new_message;
 
           if (!msg) continue;
