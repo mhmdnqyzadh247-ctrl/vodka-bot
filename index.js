@@ -16,11 +16,20 @@ const JSONBIN_API = "https://api.jsonbin.io/v3";
 
 app.use(express.json({ limit: "100kb" }));
 
-const APP_ORIGIN = "https://appassets.androidplatform.net";
+// ==============================
+// CORS
+// ==============================
+
+const ALLOWED_ORIGINS = [
+  "https://appassets.androidplatform.net",
+  "null"
+];
 
 app.use((req, res, next) => {
-  if (req.headers.origin === APP_ORIGIN) {
-    res.setHeader("Access-Control-Allow-Origin", APP_ORIGIN);
+  const origin = req.headers.origin;
+
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader(
       "Access-Control-Allow-Headers",
@@ -373,7 +382,7 @@ async function saveGroupSettings(groups) {
 
 // ==============================
 // JSONBIN TEST
-// READ ONLY - DOES NOT CHANGE DATA
+// READ ONLY
 // ==============================
 
 app.get(
