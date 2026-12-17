@@ -1,26 +1,38 @@
 
 const express = require("express");
+const crypto = require("crypto");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const TOKEN = process.env.RUBIKA_TOKEN;
-
-app.use(express.json());
+const CONTROL_SECRET = process.env.CONTROL_SECRET;
 
 const API = "https://botapi.rubika.ir/v3";
+const APP_ORIGIN = "https://appassets.androidplatform.net";
+
+app.use(express.json({ limit: "100kb" }));
+
+app.use((req, res, next) => {
+  if (req.headers.origin === APP_ORIGIN) {
+    res.setHeader("Access-Control-Allow-Origin", APP_ORIGIN);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Control-Secret");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  }
+
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
 
 async function rubika(method, data = {}) {
-  if (!TOKEN) throw new Error("RUBIKA_TOKEN missing");
+  if (!TOKEN) throw new Error("RUBIKA_TOKEN is not configured");
 
-  const response = await fetch(
-    `${API}/${TOKEN}/${method}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(20000)
-    }
-  );
+  const response = await fetch(`${API}/${TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(20000)
+  });
 
   const result = await response.json();
 
@@ -31,12 +43,60 @@ async function rubika(method, data = {}) {
   return result.data;
 }
 
+let offsetId = null;
+let pollingEnabled = false;
+let pollingLoopRunning = false;
+let lastPollingError = null;
+let lastUpdateAt = null;
+
+const sleep = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
+
+function authorized(req) {
+  if (!CONTROL_SECRET) return false;
+
+  const supplied = req.get("X-Control-Secret");
+  if (!supplied) return false;
+
+  const a = Buffer.from(CONTROL_SECRET);
+  const b = Buffer.from(supplied);
+
+  return a.length === b.length &&
+    crypto.timingSafeEqual(a, b);
+}
+
+function requireControlSecret(req, res, next) {
+  if (!CONTROL_SECRET) {
+    return res.status(503).json({
+      status: "error",
+      message: "CONTROL_SECRET روی سرور تنظیم نشده است."
+    });
+  }
+
+  if (!authorized(req)) {
+    return res.status(401).json({
+      status: "error",
+      message: "رمز مدیریت نادرست است."
+    });
+  }
+
+  next();
+}
+
 app.get("/", (req, res) => {
   res.send("VODKA BOT - ROYAL EDITION 👑");
 });
 
 app.get("/status", (req, res) => {
-  res.json({ bot: "VODKA BOT", server: "online" });
+  res.json({
+    bot: "VODKA BOT",
+    server: "online",
+    tokenConfigured: Boolean(TOKEN),
+    botEnabled: pollingEnabled,
+    polling: pollingLoopRunning ? "running" : "stopped",
+    lastPollingError,
+    lastUpdateAt
+  });
 });
 
 app.get("/test-rubika", async (req, res) => {
@@ -50,34 +110,68 @@ app.get("/test-rubika", async (req, res) => {
   } catch (error) {
     res.status(502).json({
       status: "error",
-      message: error.message
+      message: "ارتباط با روبیکا ناموفق بود.",
+      detail: error.message
     });
   }
 });
 
-let offsetId = null;
-let polling = false;
+app.post("/control/start", requireControlSecret, (req, res) => {
+  if (!TOKEN) {
+    return res.status(503).json({
+      status: "error",
+      message: "RUBIKA_TOKEN روی سرور تنظیم نشده است."
+    });
+  }
 
-const sleep = ms =>
-  new Promise(resolve => setTimeout(resolve, ms));
+  pollingEnabled = true;
+  lastPollingError = null;
 
-async function startPolling() {
-  if (polling || !TOKEN) return;
-  polling = true;
+  if (!pollingLoopRunning) {
+    void runPollingLoop();
+  }
 
-  console.log("VODKA BOT polling started");
+  res.json({
+    status: "success",
+    botEnabled: true,
+    message: "درخواست روشن شدن ربات ثبت شد."
+  });
+});
 
-  while (true) {
-    try {
-      const data = { limit: 10 };
-      if (offsetId) data.offset_id = offsetId;
+app.post("/control/stop", requireControlSecret, (req, res) => {
+  pollingEnabled = false;
 
-      const result = await rubika("getUpdates", data);
+  res.json({
+    status: "success",
+    botEnabled: false,
+    message: "درخواست توقف ثبت شد."
+  });
+});
 
-      for (const update of result.updates || []) {
-        const msg = update.new_message;
+async function runPollingLoop() {
+  if (pollingLoopRunning || !TOKEN) return;
 
-        if (msg) {
+  pollingLoopRunning = true;
+  console.log("VODKA BOT polling loop started");
+
+  try {
+    while (pollingEnabled) {
+      try {
+        const payload = { limit: 10 };
+
+        if (offsetId) {
+          payload.offset_id = offsetId;
+        }
+
+        const result = await rubika("getUpdates", payload);
+
+        for (const update of result.updates || []) {
+          const msg = update.new_message;
+
+          if (!msg) continue;
+
+          lastUpdateAt = new Date().toISOString();
+
           console.log("New message received", {
             chat_id: update.chat_id || msg.chat_id,
             message_id: msg.message_id,
@@ -85,23 +179,38 @@ async function startPolling() {
             text: msg.text
           });
         }
+
+        offsetId = result.next_offset_id || offsetId;
+
+        lastPollingError = null;
+
+        await sleep(1200);
+
+      } catch (error) {
+        lastPollingError = error.message;
+
+        console.error("Polling error:", {
+          message: error.message,
+          cause: error.cause?.message,
+          code: error.cause?.code
+        });
+
+        await sleep(4000);
       }
+    }
 
-      offsetId = result.next_offset_id || offsetId;
-      await sleep(1500);
+  } finally {
+    pollingLoopRunning = false;
 
-    } catch (error) {
-      console.error("Polling error:", {
-  message: error.message,
-  cause: error.cause?.message,
-  code: error.cause?.code
-});
-      await sleep(5000);
+    console.log("VODKA BOT polling loop stopped");
+
+    if (pollingEnabled) {
+      void runPollingLoop();
     }
   }
 }
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("VODKA BOT server started on port " + PORT);
-  startPolling();
+  console.log("Bot polling is initially stopped.");
 });
