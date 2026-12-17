@@ -7,28 +7,18 @@ const TOKEN = process.env.RUBIKA_TOKEN;
 
 app.use(express.json());
 
-let offsetId;
-let polling = false;
-
-app.get("/", (req, res) => {
-  res.send("VODKA BOT - ROYAL EDITION 👑");
-});
-
-app.get("/status", (req, res) => {
-  res.json({
-    bot: "VODKA BOT",
-    server: "online",
-    polling
-  });
-});
+const API = "https://messengerg2b1.iranlms.ir/v3";
 
 async function rubika(method, data = {}) {
+  if (!TOKEN) throw new Error("RUBIKA_TOKEN missing");
+
   const response = await fetch(
-    `https://messengerg2b1.iranlms.ir/v3/${TOKEN}/${method}`,
+    `${API}/${TOKEN}/${method}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data)
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(20000)
     }
   );
 
@@ -40,6 +30,36 @@ async function rubika(method, data = {}) {
 
   return result.data;
 }
+
+app.get("/", (req, res) => {
+  res.send("VODKA BOT - ROYAL EDITION 👑");
+});
+
+app.get("/status", (req, res) => {
+  res.json({ bot: "VODKA BOT", server: "online" });
+});
+
+app.get("/test-rubika", async (req, res) => {
+  try {
+    const bot = await rubika("getMe");
+    res.json({
+      status: "success",
+      message: "Rubika connected",
+      bot
+    });
+  } catch (error) {
+    res.status(502).json({
+      status: "error",
+      message: error.message
+    });
+  }
+});
+
+let offsetId = null;
+let polling = false;
+
+const sleep = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
 
 async function startPolling() {
   if (polling || !TOKEN) return;
@@ -59,19 +79,20 @@ async function startPolling() {
 
         if (msg) {
           console.log("New message received", {
-            chat_id: msg.chat_id || update.chat_id,
+            chat_id: update.chat_id || msg.chat_id,
             message_id: msg.message_id,
             sender_id: msg.sender_id,
-            type: update.type
+            text: msg.text
           });
         }
       }
 
       offsetId = result.next_offset_id || offsetId;
+      await sleep(1500);
 
     } catch (error) {
-      console.error("Polling error:", error.message, error.cause);
-      await new Promise(resolve => setTimeout(resolve, 5000));
+      console.error("Polling error:", error.message);
+      await sleep(5000);
     }
   }
 }
