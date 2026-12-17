@@ -4,32 +4,24 @@ const crypto = require("crypto");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
 const TOKEN = process.env.RUBIKA_TOKEN;
 const CONTROL_SECRET = process.env.CONTROL_SECRET;
 
 const API = "https://botapi.rubika.ir/v3";
-const APP_ORIGIN = "https://appassets.androidplatform.net";
 
 app.use(express.json({ limit: "100kb" }));
 
-app.use((req, res, next) => {
-  if (req.headers.origin === APP_ORIGIN) {
-    res.setHeader("Access-Control-Allow-Origin", APP_ORIGIN);
-    res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Control-Secret");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  }
-
-  if (req.method === "OPTIONS") return res.sendStatus(204);
-  next();
-});
-
 async function rubika(method, data = {}) {
-  if (!TOKEN) throw new Error("RUBIKA_TOKEN is not configured");
+  if (!TOKEN) {
+    throw new Error("RUBIKA_TOKEN is missing");
+  }
 
   const response = await fetch(`${API}/${TOKEN}/${method}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json"
+    },
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(20000)
   });
@@ -56,6 +48,7 @@ function authorized(req) {
   if (!CONTROL_SECRET) return false;
 
   const supplied = req.get("X-Control-Secret");
+
   if (!supplied) return false;
 
   const a = Buffer.from(CONTROL_SECRET);
@@ -69,7 +62,7 @@ function requireControlSecret(req, res, next) {
   if (!CONTROL_SECRET) {
     return res.status(503).json({
       status: "error",
-      message: "CONTROL_SECRET روی سرور تنظیم نشده است."
+      message: "CONTROL_SECRET missing"
     });
   }
 
@@ -84,7 +77,7 @@ function requireControlSecret(req, res, next) {
 }
 
 app.get("/", (req, res) => {
-  res.send("VODKA BOT - ROYAL EDITION 👑");
+  res.send("VODKA BOT - ROYAL EDITION");
 });
 
 app.get("/status", (req, res) => {
@@ -102,6 +95,7 @@ app.get("/status", (req, res) => {
 app.get("/test-rubika", async (req, res) => {
   try {
     const bot = await rubika("getMe");
+
     res.json({
       status: "success",
       message: "Rubika connected",
@@ -110,7 +104,7 @@ app.get("/test-rubika", async (req, res) => {
   } catch (error) {
     res.status(502).json({
       status: "error",
-      message: "ارتباط با روبیکا ناموفق بود.",
+      message: "اتصال به روبیکا ناموفق بود.",
       detail: error.message
     });
   }
@@ -120,7 +114,7 @@ app.post("/control/start", requireControlSecret, (req, res) => {
   if (!TOKEN) {
     return res.status(503).json({
       status: "error",
-      message: "RUBIKA_TOKEN روی سرور تنظیم نشده است."
+      message: "Token missing"
     });
   }
 
@@ -133,8 +127,7 @@ app.post("/control/start", requireControlSecret, (req, res) => {
 
   res.json({
     status: "success",
-    botEnabled: true,
-    message: "درخواست روشن شدن ربات ثبت شد."
+    botEnabled: true
   });
 });
 
@@ -143,15 +136,53 @@ app.post("/control/stop", requireControlSecret, (req, res) => {
 
   res.json({
     status: "success",
-    botEnabled: false,
-    message: "درخواست توقف ثبت شد."
+    botEnabled: false
   });
 });
+
+async function handleMessage(update) {
+  const msg = update.new_message;
+
+  if (!msg) return;
+
+  const chatId = update.chat_id || msg.chat_id;
+  const messageText = String(msg.text || "").trim();
+
+  lastUpdateAt = new Date().toISOString();
+
+  console.log("New message received", {
+    chat_id: chatId,
+    message_id: msg.message_id,
+    sender_id: msg.sender_id,
+    text: messageText
+  });
+
+  if (!chatId || !msg.message_id) {
+    console.error("Message is missing chat_id or message_id");
+    return;
+  }
+
+  if (messageText === "بات" || messageText === "/start") {
+    try {
+      const result = await rubika("sendMessage", {
+        chat_id: chatId,
+        text: "سلام! 👑\nVODKA BOT فعاله و آماده خدمته.",
+        reply_to_message_id: msg.message_id
+      });
+
+      console.log("Reply sent successfully", result);
+
+    } catch (error) {
+      console.error("Reply error:", error.message);
+    }
+  }
+}
 
 async function runPollingLoop() {
   if (pollingLoopRunning || !TOKEN) return;
 
   pollingLoopRunning = true;
+
   console.log("VODKA BOT polling loop started");
 
   try {
@@ -165,55 +196,11 @@ async function runPollingLoop() {
 
         const result = await rubika("getUpdates", payload);
 
-        
-for (const update of result.updates || []) {
-  const msg = update.new_message;
-
-  if (!msg) continue;
-
-  lastUpdateAt = new Date().toISOString();
-
-  const chatId = update.chat_id || msg.chat_id;
-  const messageText = String(msg.text || "").trim();
-
-  console.log("New message received", {
-    chat_id: chatId,
-    message_id: msg.message_id,
-    sender_id: msg.sender_id,
-    text: messageText
-  });
-
-  if (messageText === "بات" || messageText === "/start") {
-    try {
-      await rubika("sendMessage", {
-        chat_id: chatId,
-        text: "سلام! 👑\nVODKA BOT فعاله و آماده خدمته.",
-        reply_to_message_id: msg.message_id
-      });
-
-      console.log("Reply sent successfully");
-    } catch (error) {
-      console.error("Reply error:", error.message);
-    }
-  }
-}
-
-          const msg = update.new_message;
-
-          if (!msg) continue;
-
-          lastUpdateAt = new Date().toISOString();
-
-          console.log("New message received", {
-            chat_id: update.chat_id || msg.chat_id,
-            message_id: msg.message_id,
-            sender_id: msg.sender_id,
-            text: msg.text
-          });
+        for (const update of result.updates || []) {
+          await handleMessage(update);
         }
 
         offsetId = result.next_offset_id || offsetId;
-
         lastPollingError = null;
 
         await sleep(1200);
@@ -221,11 +208,7 @@ for (const update of result.updates || []) {
       } catch (error) {
         lastPollingError = error.message;
 
-        console.error("Polling error:", {
-          message: error.message,
-          cause: error.cause?.message,
-          code: error.cause?.code
-        });
+        console.error("Polling error:", error.message);
 
         await sleep(4000);
       }
