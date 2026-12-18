@@ -277,72 +277,7 @@ async function handleMessage(update) {
 // ==============================
 
 async function runPollingLoop() {
-  if (pollingLoopRunning || !TOKEN) return;
-
-  pollingLoopRunning = true;
-  console.log("VODKA BOT polling loop started");
-
-  try {
-    // Skip pending old updates before processing new messages
-    let startupOffset = offsetId;
-
-    for (let i = 0; i < 20; i++) {
-      const result = await rubika("getUpdates", {
-        limit: 100,
-        ...(startupOffset ? { offset_id: startupOffset } : {})
-      });
-
-      const updates = result.updates || [];
-      const nextOffset = result.next_offset_id;
-
-      if (!updates.length || !nextOffset || nextOffset === startupOffset) {
-        break;
-      }
-
-      startupOffset = nextOffset;
-
-      if (updates.length < 100) break;
-    }
-
-    offsetId = startupOffset;
-    console.log("Old updates skipped.");
-
-    while (pollingEnabled) {
-      try {
-        const result = await rubika("getUpdates", {
-          limit: 100,
-          ...(offsetId ? { offset_id: offsetId } : {})
-        });
-
-        for (const update of result.updates || []) {
-          if (!pollingEnabled) break;
-          await handleMessage(update);
-        }
-
-        offsetId = result.next_offset_id || offsetId;
-        lastPollingError = null;
-        await sleep(1200);
-
-      } catch (error) {
-        lastPollingError = error.message;
-        console.error("Polling error:", error.message);
-        await sleep(4000);
-      }
-    }
-
-  } catch (error) {
-    lastPollingError = error.message;
-    console.error("Polling startup error:", error.message);
-
-  } finally {
-    pollingLoopRunning = false;
-    console.log("VODKA BOT polling loop stopped");
-
-    if (pollingEnabled) {
-      void runPollingLoop();
-    }
-  }
-  }
+  
 
 // ==============================
 // JSONBIN CONFIGURATION
