@@ -82,29 +82,7 @@ async function rubika(method, data = {}) {
   const result = await response.json();
 
   if (!response.ok || result.status !== "OK") {
-    throw new Error(JSON.stringify(result));
-  }
-
-  return result.data;
-}
-  if (!TOKEN) {
-    throw new Error("RUBIKA_TOKEN is missing");
-  }
-
-  const response = await fetch(
-    `${API}/${TOKEN}/${method}`,
-    {
-      method: "",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(20000)
-    }
-  );
-
-  const result = await response.json();
-
+  
   if (!response.ok || result.status !== "OK") {
     throw new Error(JSON.stringify(result));
   }
