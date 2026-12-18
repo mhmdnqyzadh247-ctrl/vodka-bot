@@ -60,7 +60,7 @@ async function rubika(method, data = {}) {
   const response = await fetch(
     `${API}/${TOKEN}/${method}`,
     {
-      method: "POST",
+      method: "",
       headers: {
         "Content-Type": "application/json"
       },
