@@ -57,6 +57,40 @@ async function rubika(method, data = {}) {
     throw new Error("RUBIKA_TOKEN is missing");
   }
 
+  if (!method || typeof method !== "string") {
+    throw new Error("Rubika API method is empty");
+  }
+
+  const apiMethod = method.trim();
+
+  if (!apiMethod) {
+    throw new Error("Rubika API method is empty");
+  }
+
+  const response = await fetch(
+    `${API}/${TOKEN}/${apiMethod}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(20000)
+    }
+  );
+
+  const result = await response.json();
+
+  if (!response.ok || result.status !== "OK") {
+    throw new Error(JSON.stringify(result));
+  }
+
+  return result.data;
+}
+  if (!TOKEN) {
+    throw new Error("RUBIKA_TOKEN is missing");
+  }
+
   const response = await fetch(
     `${API}/${TOKEN}/${method}`,
     {
