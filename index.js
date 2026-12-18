@@ -82,12 +82,11 @@ async function rubika(method, data = {}) {
   const result = await response.json();
 
   if (!response.ok || result.status !== "OK") {
-  
-  if (!response.ok || result.status !== "OK") {
-    throw new Error(JSON.stringify(result));
-  }
+  throw new Error(JSON.stringify(result));
+}
 
-  return result.data;
+return result.data || {};
+  }
 }
 
 // ==============================
