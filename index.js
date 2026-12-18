@@ -319,8 +319,50 @@ async function runPollingLoop() {
 
 function checkJsonBinConfig() {
   if (!JSONBIN_BIN_ID || !JSONBIN_ACCESS_KEY) {
-    throw new Error("JSONBin environment variables missing");
+    throw new Error(
+      "JSONBIN_BIN_ID or JSONBIN_ACCESS_KEY is missing"
+    );
   }
+}
+
+// ==============================
+// JSONBIN REQUEST HELPER
+// ==============================
+
+async function jsonBinRequest(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(15000)
+  });
+
+  const rawText = await response.text();
+
+  let data;
+
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = { message: rawText };
+  }
+
+  if (!response.ok) {
+    const detail =
+      data.message ||
+      data.error ||
+      rawText ||
+      response.statusText;
+
+    console.error("JSONBin API error:", {
+      status: response.status,
+      message: String(detail).slice(0, 500)
+    });
+
+    throw new Error(
+      `JSONBin HTTP ${response.status}: ${String(detail).slice(0, 500)}`
+    );
+  }
+
+  return data;
 }
 
 // ==============================
@@ -330,21 +372,15 @@ function checkJsonBinConfig() {
 async function loadGroupSettings() {
   checkJsonBinConfig();
 
-  const response = await fetch(
-    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`,
-    {
-      headers: {
-        "X-Access-Key": JSONBIN_ACCESS_KEY
-      },
-      signal: AbortSignal.timeout(15000)
+  const url =
+    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`;
+
+  const data = await jsonBinRequest(url, {
+    method: "GET",
+    headers: {
+      "X-Access-Key": JSONBIN_ACCESS_KEY
     }
-  );
-
-  if (!response.ok) {
-    throw new Error("JSONBin read failed: " + response.status);
-  }
-
-  const data = await response.json();
+  });
 
   return data.record?.groups || {};
 }
@@ -356,28 +392,21 @@ async function loadGroupSettings() {
 async function saveGroupSettings(groups) {
   checkJsonBinConfig();
 
-  const response = await fetch(
-    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}`,
-    {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Access-Key": JSONBIN_ACCESS_KEY
-      },
-      body: JSON.stringify({
-        bot: "VODKA BOT",
-        server: "online",
-        groups
-      }),
-      signal: AbortSignal.timeout(15000)
-    }
-  );
+  const url =
+    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}`;
 
-  if (!response.ok) {
-    throw new Error("JSONBin save failed: " + response.status);
-  }
-
-  return await response.json();
+  return await jsonBinRequest(url, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Access-Key": JSONBIN_ACCESS_KEY
+    },
+    body: JSON.stringify({
+      bot: "VODKA BOT",
+      server: "online",
+      groups
+    })
+  });
 }
 
 // ==============================
@@ -392,17 +421,25 @@ app.get(
     try {
       const groups = await loadGroupSettings();
 
+      console.log("JSONBin test successful", {
+        groupsCount: Object.keys(groups).length
+      });
+
       res.json({
         status: "success",
         message: "JSONBin connected successfully",
         groupsCount: Object.keys(groups).length
       });
+
     } catch (error) {
-      console.error("JSONBin test failed:", error.message);
+      console.error(
+        "JSONBin test failed:",
+        error.message
+      );
 
       res.status(500).json({
         status: "error",
-        message: "JSONBin connection failed"
+        message: error.message
       });
     }
   }
