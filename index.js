@@ -87,7 +87,7 @@ async function rubika(method, data = {}) {
 
 return result.data || {};
   }
-}
+
 
 // ==============================
 // BOT STATE
