@@ -374,7 +374,7 @@ async function loadGroupSettings() {
 
   const url =
     `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`;
-
+console.log("JSONBin request URL:", url);
   const data = await jsonBinRequest(url, {
     method: "GET",
     headers: {
