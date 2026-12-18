@@ -57,18 +57,12 @@ async function rubika(method, data = {}) {
     throw new Error("RUBIKA_TOKEN is missing");
   }
 
-  if (!method || typeof method !== "string") {
-    throw new Error("Rubika API method is empty");
-  }
-
-  const apiMethod = method.trim();
-
-  if (!apiMethod) {
+  if (!method || typeof method !== "string" || !method.trim()) {
     throw new Error("Rubika API method is empty");
   }
 
   const response = await fetch(
-    `${API}/${TOKEN}/${apiMethod}`,
+    `${API}/${TOKEN}/${method.trim()}`,
     {
       method: "POST",
       headers: {
@@ -82,12 +76,11 @@ async function rubika(method, data = {}) {
   const result = await response.json();
 
   if (!response.ok || result.status !== "OK") {
-  throw new Error(JSON.stringify(result));
-}
-
-return result.data || {};
+    throw new Error(JSON.stringify(result));
   }
 
+  return result.data || {};
+}
 
 // ==============================
 // BOT STATE
@@ -236,6 +229,8 @@ app.post(
 // ==============================
 
 async function handleMessage(update) {
+  if (!update || typeof update !== "object") return;
+
   const msg = update.new_message;
 
   if (!msg) return;
@@ -246,10 +241,9 @@ async function handleMessage(update) {
   lastUpdateAt = new Date().toISOString();
 
   console.log("New message received", {
-    chat_id: chatId,
-    message_id: msg.message_id,
-    sender_id: msg.sender_id,
-    text: messageText
+    chat_id: chatId || null,
+    message_id: msg.message_id || null,
+    sender_id: msg.sender_id || null
   });
 
   if (!chatId || !msg.message_id) return;
@@ -277,7 +271,61 @@ async function handleMessage(update) {
 // ==============================
 
 async function runPollingLoop() {
-  
+  if (pollingLoopRunning || !TOKEN) return;
+
+  pollingLoopRunning = true;
+
+  console.log("VODKA BOT polling loop started");
+
+  try {
+    while (pollingEnabled) {
+      try {
+        const payload = {
+          limit: 10
+        };
+
+        if (offsetId) {
+          payload.offset_id = offsetId;
+        }
+
+        const result = await rubika("getUpdates", payload);
+
+        const updates = Array.isArray(result.updates)
+          ? result.updates
+          : [];
+
+        if (result.next_offset_id) {
+          offsetId = result.next_offset_id;
+        }
+
+        for (const update of updates) {
+          if (!pollingEnabled) break;
+
+          try {
+            await handleMessage(update);
+          } catch (error) {
+            console.error("Update handling error:", error.message);
+          }
+        }
+
+        lastPollingError = null;
+
+        if (updates.length === 0) {
+          await sleep(1500);
+        }
+      } catch (error) {
+        lastPollingError = error.message;
+
+        console.error("Polling error:", error.message);
+
+        await sleep(3000);
+      }
+    }
+  } finally {
+    pollingLoopRunning = false;
+    console.log("VODKA BOT polling loop stopped");
+  }
+}
 
 // ==============================
 // JSONBIN CONFIGURATION
@@ -340,7 +388,7 @@ async function loadGroupSettings() {
 
   const url =
     `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`;
-console.log("JSONBin request URL:", url);
+
   const data = await jsonBinRequest(url, {
     method: "GET",
     headers: {
@@ -376,8 +424,7 @@ async function saveGroupSettings(groups) {
 }
 
 // ==============================
-// JSONBIN TEST
-// READ ONLY
+// JSONBIN TEST - READ ONLY
 // ==============================
 
 app.get(
@@ -396,12 +443,8 @@ app.get(
         message: "JSONBin connected successfully",
         groupsCount: Object.keys(groups).length
       });
-
     } catch (error) {
-      console.error(
-        "JSONBin test failed:",
-        error.message
-      );
+      console.error("JSONBin test failed:", error.message);
 
       res.status(500).json({
         status: "error",
@@ -416,9 +459,6 @@ app.get(
 // ==============================
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    "VODKA BOT server started on port " + PORT
-  );
-
+  console.log("VODKA BOT server started on port " + PORT);
   console.log("Bot polling is initially stopped.");
 });
