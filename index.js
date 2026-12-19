@@ -198,6 +198,8 @@ async function handleMessage(update) {
   if (!chatId || !msg.message_id) return;
 
   // GROUP SETUP TEST
+  
+  // GROUP SETUP
   if (messageText === "/setup") {
     console.log("Group setup request received", {
       chat_id: chatId,
@@ -205,49 +207,82 @@ async function handleMessage(update) {
     });
 
     try {
-      const result = await rubika(
-  "getChatMember",
-  {
-    chat_id: chatId,
-    user_id: msg.sender_id
-  }
-);
+      // دریافت اطلاعات واقعی فرستنده از روبیکا
+      const result = await rubika("getChatMember", {
+        chat_id: chatId,
+        user_id: msg.sender_id
+      });
 
-console.log(
-  "Group member details:",
-  JSON.stringify(result.chat_member, null, 2)
-);
+      const member = result.chat_member;
 
-      const admins = Array.isArray(result)
-        ? result
-        : Array.isArray(result.administrators)
-          ? result.administrators
-          : null;
+      // بررسی هویت و نقش کاربر
+      if (
+        !member ||
+        member.user_id !== msg.sender_id ||
+        !["Creator", "Admin"].includes(member.status)
+      ) {
+        await rubika("sendMessage", {
+          chat_id: chatId,
+          text:
+            "⛔ فقط سازنده یا مدیر گروه اجازه ثبت VODKA BOT را دارد.",
+          reply_to_message_id: msg.message_id
+        });
 
-      console.log("Group admins API test:", {
-        success: true,
-        responseKeys: Object.keys(result || {}),
-        adminsFound: admins
-          ? admins.length
-          : "unknown"
+        console.log("Group setup denied");
+        return;
+      }
+
+      // دریافت تنظیمات قبلی
+      const groups = await loadGroupSettings();
+
+      if (
+        !groups ||
+        typeof groups !== "object" ||
+        Array.isArray(groups)
+      ) {
+        throw new Error("Invalid group settings database");
+      }
+
+      const existing = groups[chatId] || {};
+      const now = new Date().toISOString();
+
+      // ثبت گروه بدون پاک کردن تنظیمات قبلی
+      groups[chatId] = {
+        ...existing,
+        group_id: chatId,
+        setup_by: msg.sender_id,
+        setup_by_role: member.status,
+        registered_at: existing.registered_at || now,
+        updated_at: now,
+        status: "registered",
+        channel_id: existing.channel_id || null,
+        channel_link: existing.channel_link || null,
+        force_subscription:
+          existing.force_subscription === true
+      };
+
+      // ذخیره در JSONBin
+      await saveGroupSettings(groups);
+
+      console.log("Group registered successfully", {
+        chat_id: chatId,
+        setup_by_role: member.status
       });
 
       await rubika("sendMessage", {
         chat_id: chatId,
         text:
-          "👑 درخواست بررسی مدیران گروه دریافت شد.\n\n" +
-          "آزمایش دریافت اطلاعات مدیران انجام شد.\n" +
-          "نتیجه در حال بررسی است.",
+          "👑 ثبت گروه با موفقیت انجام شد!\n\n" +
+          "نام ربات: VODKA BOT\n" +
+          "وضعیت: ثبت‌شده در دیتابیس\n" +
+          "نقش ثبت‌کننده: " + member.status + "\n\n" +
+          "مرحله بعد: تنظیم کانال اختصاصی گروه در پنل مدیریت.",
         reply_to_message_id: msg.message_id
       });
 
-      console.log(
-        "Group admins API test completed"
-      );
-
     } catch (error) {
       console.error(
-        "Group admins API test failed:",
+        "Group setup failed:",
         error.message
       );
 
@@ -255,11 +290,10 @@ console.log(
         await rubika("sendMessage", {
           chat_id: chatId,
           text:
-            "⚠️ دریافت اطلاعات مدیران گروه ناموفق بود.\n" +
-            "نتیجه آزمایش را از لاگ سرور بررسی می‌کنیم.",
+            "⚠️ ثبت گروه ناموفق بود.\n" +
+            "لطفاً اتصال دیتابیس و لاگ سرور را بررسی کنیم.",
           reply_to_message_id: msg.message_id
         });
-
       } catch (replyError) {
         console.error(
           "Setup error reply failed:",
@@ -269,6 +303,9 @@ console.log(
     }
 
     return;
+  }
+ 
+        
   }
 
   // NORMAL BOT REPLY
