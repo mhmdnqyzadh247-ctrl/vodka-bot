@@ -206,7 +206,7 @@ async function handleMessage(update) {
 
     try {
       const result = await rubika(
-        "getChatAdministrators",
+        "getChatAdmins",
         {
           chat_id: chatId
         }
