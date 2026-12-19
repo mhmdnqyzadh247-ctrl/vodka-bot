@@ -306,7 +306,7 @@ async function handleMessage(update) {
   }
  
         
-  }
+  
 
   // NORMAL BOT REPLY
   if (
