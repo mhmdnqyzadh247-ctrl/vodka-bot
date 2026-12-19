@@ -206,11 +206,18 @@ async function handleMessage(update) {
 
     try {
       const result = await rubika(
-        "getChatAdmins",
-        {
-          chat_id: chatId
-        }
-      );
+  "getChatMember",
+  {
+    chat_id: chatId,
+    user_id: msg.sender_id
+  }
+);
+
+console.log("Group member API test:", {
+  success: true,
+  responseKeys: Object.keys(result || {}),
+  memberFound: Boolean(result.chat_member)
+});
 
       const admins = Array.isArray(result)
         ? result
