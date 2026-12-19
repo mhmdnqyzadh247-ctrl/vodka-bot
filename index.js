@@ -213,11 +213,10 @@ async function handleMessage(update) {
   }
 );
 
-console.log("Group member API test:", {
-  success: true,
-  responseKeys: Object.keys(result || {}),
-  memberFound: Boolean(result.chat_member)
-});
+console.log(
+  "Group member details:",
+  JSON.stringify(result.chat_member, null, 2)
+);
 
       const admins = Array.isArray(result)
         ? result
