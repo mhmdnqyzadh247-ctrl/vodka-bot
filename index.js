@@ -110,7 +110,29 @@ async function handleMessage(update) {
   });
 
   if (!chatId || !msg.message_id) return;
+if (messageText === "/setup") {
+  console.log("Group setup request received", {
+    chat_id: chatId,
+    sender_id: msg.sender_id
+  });
 
+  try {
+    await rubika("sendMessage", {
+      chat_id: chatId,
+      text:
+        "👑 درخواست ثبت اولیه گروه دریافت شد.\n\n" +
+        "شناسه گروه و درخواست‌کننده دریافت شدند.\n" +
+        "تأیید دسترسی مدیر در مرحله بعد انجام می‌شود.",
+      reply_to_message_id: msg.message_id
+    });
+
+    console.log("Group setup reply sent successfully");
+  } catch (error) {
+    console.error("Group setup error:", error.message);
+  }
+
+  return;
+}
   if (messageText === "بات" || messageText === "/start") {
     try {
       await rubika("sendMessage", {
