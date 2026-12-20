@@ -13,6 +13,8 @@ const JSONBIN_ACCESS_KEY = process.env.JSONBIN_ACCESS_KEY;
 const API = "https://botapi.rubika.ir/v3";
 const JSONBIN_API = "https://api.jsonbin.io/v3";
 
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "100kb" }));
 
 // --------------------
@@ -56,23 +58,27 @@ async function rubika(method, data = {}) {
     throw new Error("RUBIKA_TOKEN is missing");
   }
 
-  const response = await fetch(
-    `${API}/${TOKEN}/${method}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(20000)
-    }
-  );
+  const response = await fetch(`${API}/${TOKEN}/${method}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(20000)
+  });
 
-  const result = await response.json();
+  const rawText = await response.text();
+  let result;
+
+  try {
+    result = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    throw new Error(`Rubika returned invalid JSON for ${method}`);
+  }
 
   if (!response.ok || result.status !== "OK") {
     throw new Error(
-      `Rubika API error: ${JSON.stringify(result)}`
+      `Rubika API error (${method}): ${JSON.stringify(result)}`
     );
   }
 
@@ -111,7 +117,6 @@ function authorized(req) {
   if (!CONTROL_SECRET) return false;
 
   const supplied = req.get("X-Control-Secret");
-
   if (!supplied) return false;
 
   const a = Buffer.from(CONTROL_SECRET);
@@ -150,9 +155,43 @@ let pollingEnabled = false;
 let pollingLoopRunning = false;
 let lastPollingError = null;
 let lastUpdateAt = null;
+let pollingPhase = "stopped";
+
+// جلوگیری از پردازش دوباره پیام در همین اجرای سرور
+const processedMessages = new Set();
+const MAX_PROCESSED_MESSAGES = 5000;
 
 const sleep = ms =>
   new Promise(resolve => setTimeout(resolve, ms));
+
+function getUpdateKey(update) {
+  const msg = update && update.new_message;
+  if (!msg) return null;
+
+  const chatId = update.chat_id || msg.chat_id || "";
+  const messageId = msg.message_id || "";
+
+  if (!chatId || !messageId) return null;
+
+  return `${chatId}:${messageId}`;
+}
+
+function wasProcessed(update) {
+  const key = getUpdateKey(update);
+  return key ? processedMessages.has(key) : false;
+}
+
+function markProcessed(update) {
+  const key = getUpdateKey(update);
+  if (!key) return;
+
+  processedMessages.add(key);
+
+  if (processedMessages.size > MAX_PROCESSED_MESSAGES) {
+    const oldest = processedMessages.values().next().value;
+    processedMessages.delete(oldest);
+  }
+}
 
 // --------------------
 // JSONBIN DATABASE
@@ -171,7 +210,6 @@ async function jsonBinRequest(url, options = {}) {
   });
 
   const rawText = await response.text();
-
   let data;
 
   try {
@@ -194,8 +232,7 @@ async function jsonBinRequest(url, options = {}) {
 async function loadGroupSettings() {
   checkJsonBinConfig();
 
-  const url =
-    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`;
+  const url = `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`;
 
   const data = await jsonBinRequest(url, {
     method: "GET",
@@ -208,6 +245,7 @@ async function loadGroupSettings() {
 
   if (
     typeof groups !== "object" ||
+    groups === null ||
     Array.isArray(groups)
   ) {
     throw new Error("Invalid groups database");
@@ -219,8 +257,7 @@ async function loadGroupSettings() {
 async function saveGroupSettings(groups) {
   checkJsonBinConfig();
 
-  const url =
-    `${JSONBIN_API}/b/${JSONBIN_BIN_ID}`;
+  const url = `${JSONBIN_API}/b/${JSONBIN_BIN_ID}`;
 
   return jsonBinRequest(url, {
     method: "PUT",
@@ -244,7 +281,6 @@ const pairAttempts = new Map();
 
 function registerFailedAttempt(ip) {
   const now = Date.now();
-
   let attempt = pairAttempts.get(ip);
 
   if (!attempt || attempt.expires <= now) {
@@ -266,7 +302,6 @@ function registerFailedAttempt(ip) {
 
 async function handleMessage(update) {
   const msg = update && update.new_message;
-
   if (!msg) return;
 
   const chatId = update.chat_id || msg.chat_id;
@@ -355,7 +390,6 @@ async function handleMessage(update) {
         chat_id: chatId,
         role: member.status
       });
-
     } catch (error) {
       console.error("Group setup error:", error.message);
 
@@ -382,7 +416,11 @@ async function handleMessage(update) {
       const groups = await loadGroupSettings();
       const group = groups[chatId];
 
-      if (!group || !group.pending_group_link || !group.pending_channel_link) {
+      if (
+        !group ||
+        !group.pending_group_link ||
+        !group.pending_channel_link
+      ) {
         await rubika("sendMessage", {
           chat_id: chatId,
           text: "⚠️ تنظیمات در انتظار تأیید پیدا نشد.",
@@ -392,9 +430,7 @@ async function handleMessage(update) {
         return;
       }
 
-      if (
-        Number(group.pending_settings_expires) <= Date.now()
-      ) {
+      if (Number(group.pending_settings_expires) <= Date.now()) {
         await rubika("sendMessage", {
           chat_id: chatId,
           text: "⌛ مهلت تأیید تنظیمات تمام شده است. دوباره /setup را اجرا کنید.",
@@ -454,7 +490,6 @@ async function handleMessage(update) {
         chat_id: chatId,
         manager_id: msg.sender_id
       });
-
     } catch (error) {
       console.error("Settings confirmation error:", error.message);
 
@@ -472,10 +507,7 @@ async function handleMessage(update) {
   // NORMAL BOT REPLY
   // --------------------
 
-  if (
-    messageText === "بات" ||
-    messageText === "/start"
-  ) {
+  if (messageText === "بات" || messageText === "/start") {
     try {
       await rubika("sendMessage", {
         chat_id: chatId,
@@ -486,7 +518,6 @@ async function handleMessage(update) {
       });
 
       console.log("Reply sent successfully");
-
     } catch (error) {
       console.error("Reply error:", error.message);
     }
@@ -516,9 +547,9 @@ app.post("/group-settings", async (req, res) => {
       });
     }
 
-    const code = String(req.body.code || "").trim();
-    const groupLink = String(req.body.group_link || "").trim();
-    const channelLink = String(req.body.channel_link || "").trim();
+    const code = String(req.body?.code || "").trim();
+    const groupLink = String(req.body?.group_link || "").trim();
+    const channelLink = String(req.body?.channel_link || "").trim();
 
     if (!/^\d{8}$/.test(code)) {
       registerFailedAttempt(ip);
@@ -573,14 +604,13 @@ app.post("/group-settings", async (req, res) => {
     };
 
     await saveGroupSettings(groups);
-
     pairAttempts.delete(ip);
 
     return res.json({
       status: "success",
-      message: "لینک‌ها ثبت موقت شدند. برای تأیید نهایی، مدیر ثبت‌کننده باید دستور /confirmsettings را در گروه بفرستد."
+      message:
+        "لینک‌ها ثبت موقت شدند. برای تأیید نهایی، مدیر ثبت‌کننده باید دستور /confirmsettings را در گروه بفرستد."
     });
-
   } catch (error) {
     console.error("Group settings error:", error.message);
 
@@ -592,7 +622,64 @@ app.post("/group-settings", async (req, res) => {
 });
 
 // --------------------
-// POLLING
+// POLLING SAFETY
+// --------------------
+
+// در زمان فعال‌سازی، پیام‌های معوق پردازش نمی‌شوند.
+async function discardPendingUpdates() {
+  pollingPhase = "clearing_pending";
+
+  console.log(
+    "Checking pending updates before processing new messages"
+  );
+
+  const MAX_DRAIN_ROUNDS = 100;
+
+  for (let round = 0; round < MAX_DRAIN_ROUNDS; round++) {
+    if (!pollingEnabled) {
+      throw new Error(
+        "Polling stopped during pending-update check"
+      );
+    }
+
+    const payload = { limit: 10 };
+
+    if (offsetId) {
+      payload.offset_id = offsetId;
+    }
+
+    const result = await rubika("getUpdates", payload);
+
+    const updates = Array.isArray(result.updates)
+      ? result.updates
+      : [];
+
+    if (result.next_offset_id) {
+      offsetId = result.next_offset_id;
+    } else if (updates.length > 0) {
+      throw new Error(
+        "Rubika did not return next_offset_id; refusing to process pending messages"
+      );
+    }
+
+    if (updates.length === 0) {
+      console.log("Pending-update check completed");
+      return;
+    }
+
+    console.log("Skipping pending updates", {
+      batch: round + 1,
+      count: updates.length
+    });
+  }
+
+  throw new Error(
+    "Pending updates did not clear within the safety limit; polling remains stopped"
+  );
+}
+
+// --------------------
+// MAIN POLLING LOOP
 // --------------------
 
 async function runPollingLoop() {
@@ -603,6 +690,12 @@ async function runPollingLoop() {
   console.log("VODKA BOT polling loop started");
 
   try {
+    await discardPendingUpdates();
+
+    if (!pollingEnabled) return;
+
+    pollingPhase = "receiving";
+
     while (pollingEnabled) {
       try {
         const payload = { limit: 10 };
@@ -617,16 +710,41 @@ async function runPollingLoop() {
           ? result.updates
           : [];
 
-        for (const update of updates) {
-          if (!pollingEnabled) break;
-
-          try {
-            await handleMessage(update);
-          } catch (error) {
-            console.error("Update handling failed:", error.message);
-          }
+        if (updates.length > 0 && !result.next_offset_id) {
+          throw new Error(
+            "Rubika did not return next_offset_id; refusing to process this batch"
+          );
         }
 
+        // تا وقتی تمام پیام‌های این بسته بررسی نشده‌اند،
+        // offset جدید ثبت نمی‌شود.
+        let batchCompleted = true;
+
+        for (const update of updates) {
+          if (!pollingEnabled) {
+            batchCompleted = false;
+            break;
+          }
+
+          if (wasProcessed(update)) {
+            continue;
+          }
+
+          // ابتدا پردازش پیام
+          // سپس ثبت آن به‌عنوان پردازش‌شده
+          await handleMessage(update);
+
+          markProcessed(update);
+        }
+
+        // اگر ربات وسط بسته متوقف شده باشد،
+        // offset بسته جلو نمی‌رود.
+        if (!batchCompleted || !pollingEnabled) {
+          break;
+        }
+
+        // فقط بعد از تکمیل پردازش کل بسته
+        // offset جدید ذخیره می‌شود.
         if (result.next_offset_id) {
           offsetId = result.next_offset_id;
         }
@@ -636,24 +754,45 @@ async function runPollingLoop() {
         if (updates.length === 0) {
           await sleep(1500);
         }
-
       } catch (error) {
         lastPollingError = error.message;
+        pollingPhase = "error";
 
         console.error("Polling error:", error.message);
 
         await sleep(5000);
+
+        if (
+          error.message.includes("next_offset_id") ||
+          error.message.includes("safety limit")
+        ) {
+          pollingEnabled = false;
+          break;
+        }
+
+        if (pollingEnabled) {
+          pollingPhase = "receiving";
+        }
       }
     }
+  } catch (error) {
+    lastPollingError = error.message;
+    pollingPhase = "error";
 
+    console.error(
+      "Polling initialization failed:",
+      error.message
+    );
+
+    pollingEnabled = false;
   } finally {
     pollingLoopRunning = false;
 
-    console.log("VODKA BOT polling loop stopped");
-
-    if (pollingEnabled) {
-      void runPollingLoop();
+    if (!pollingEnabled) {
+      pollingPhase = "stopped";
     }
+
+    console.log("VODKA BOT polling loop stopped");
   }
 }
 
@@ -671,7 +810,9 @@ app.get("/status", (req, res) => {
     server: "online",
     tokenConfigured: Boolean(TOKEN),
     botEnabled: pollingEnabled,
-    polling: pollingLoopRunning ? "running" : "stopped",
+    polling: pollingLoopRunning
+      ? pollingPhase
+      : "stopped",
     lastPollingError,
     lastUpdateAt
   });
@@ -686,7 +827,6 @@ app.get("/test-rubika", async (req, res) => {
       message: "Rubika connected",
       bot
     });
-
   } catch (error) {
     console.error("Rubika test failed:", error.message);
 
@@ -716,20 +856,29 @@ app.post(
       });
     }
 
+    if (pollingEnabled || pollingLoopRunning) {
+      return res.json({
+        status: "success",
+        botEnabled: pollingEnabled,
+        polling: pollingPhase,
+        message: "ربات در حال اجرا یا آماده‌سازی است."
+      });
+    }
+
     pollingEnabled = true;
+    pollingPhase = "starting";
     lastPollingError = null;
 
     console.log("Polling enabled by control request");
 
-    if (!pollingLoopRunning) {
-      void runPollingLoop();
-    }
+    void runPollingLoop();
 
     return res.json({
       status: "success",
       botEnabled: true,
       polling: "starting",
-      message: "درخواست فعال‌سازی ربات ثبت شد."
+      message:
+        "درخواست فعال‌سازی ثبت شد. ابتدا پیام‌های معوق بررسی و رد می‌شوند."
     });
   }
 );
@@ -743,10 +892,14 @@ app.post(
     });
 
     pollingEnabled = false;
+    pollingPhase = "stopping";
 
     return res.json({
       status: "success",
       botEnabled: false,
+      polling: pollingLoopRunning
+        ? "stopping"
+        : "stopped",
       message: "درخواست توقف ربات ثبت شد."
     });
   }
@@ -770,7 +923,6 @@ async function databaseTestHandler(req, res) {
       message: "JSONBin connected successfully",
       groupsCount: Object.keys(groups).length
     });
-
   } catch (error) {
     console.error("JSONBin test failed:", error.message);
 
@@ -798,7 +950,10 @@ app.post(
 // --------------------
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`VODKA BOT server started on port ${PORT}`);
+  console.log(
+    `VODKA BOT server started on port ${PORT}`
+  );
+
   console.log("Bot polling is initially stopped.");
   console.log("Status endpoint: /status");
   console.log("Database test endpoint: /test-jsonbin");
