@@ -705,6 +705,10 @@ app.post(
   "/control/start",
   requireControlSecret,
   (req, res) => {
+    console.log("Control start requested", {
+      time: new Date().toISOString()
+    });
+
     if (!TOKEN) {
       return res.status(503).json({
         status: "error",
@@ -715,13 +719,17 @@ app.post(
     pollingEnabled = true;
     lastPollingError = null;
 
+    console.log("Polling enabled by control request");
+
     if (!pollingLoopRunning) {
       void runPollingLoop();
     }
 
-    res.json({
+    return res.json({
       status: "success",
-      botEnabled: true
+      botEnabled: true,
+      polling: "starting",
+      message: "درخواست فعال‌سازی ربات ثبت شد."
     });
   }
 );
@@ -730,11 +738,16 @@ app.post(
   "/control/stop",
   requireControlSecret,
   (req, res) => {
+    console.log("Control stop requested", {
+      time: new Date().toISOString()
+    });
+
     pollingEnabled = false;
 
-    res.json({
+    return res.json({
       status: "success",
-      botEnabled: false
+      botEnabled: false,
+      message: "درخواست توقف ربات ثبت شد."
     });
   }
 );
@@ -743,28 +756,41 @@ app.post(
 // DATABASE TEST
 // --------------------
 
+async function databaseTestHandler(req, res) {
+  try {
+    const groups = await loadGroupSettings();
+
+    console.log("Database test succeeded", {
+      groupsCount: Object.keys(groups).length,
+      time: new Date().toISOString()
+    });
+
+    return res.json({
+      status: "success",
+      message: "JSONBin connected successfully",
+      groupsCount: Object.keys(groups).length
+    });
+
+  } catch (error) {
+    console.error("JSONBin test failed:", error.message);
+
+    return res.status(500).json({
+      status: "error",
+      message: "آزمایش دیتابیس ناموفق بود."
+    });
+  }
+}
+
 app.get(
   "/test-jsonbin",
   requireControlSecret,
-  async (req, res) => {
-    try {
-      const groups = await loadGroupSettings();
+  databaseTestHandler
+);
 
-      res.json({
-        status: "success",
-        message: "JSONBin connected successfully",
-        groupsCount: Object.keys(groups).length
-      });
-
-    } catch (error) {
-      console.error("JSONBin test failed:", error.message);
-
-      res.status(500).json({
-        status: "error",
-        message: "آزمایش دیتابیس ناموفق بود."
-      });
-    }
-  }
+app.post(
+  "/test-jsonbin",
+  requireControlSecret,
+  databaseTestHandler
 );
 
 // --------------------
@@ -774,4 +800,6 @@ app.get(
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`VODKA BOT server started on port ${PORT}`);
   console.log("Bot polling is initially stopped.");
+  console.log("Status endpoint: /status");
+  console.log("Database test endpoint: /test-jsonbin");
 });
