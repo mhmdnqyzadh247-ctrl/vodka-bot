@@ -1,0 +1,133 @@
+
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VODKA BOT | ROYAL EDITION</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="header">
+  <div class="logo">V</div>
+  <h1>VODKA BOT</h1>
+  <p>ROYAL EDITION</p>
+  <span class="crown">♛</span>
+</header>
+
+<main class="container">
+
+  <div id="message" class="message hidden"></div>
+
+  <section class="panel" id="authPanel">
+    <h2>ورود به حساب</h2>
+
+    <form id="loginForm">
+      <input id="loginUsername" placeholder="نام کاربری" required>
+      <input id="loginPassword" type="password" placeholder="رمز عبور" required>
+      <button id="loginBtn" type="submit">ورود</button>
+    </form>
+
+    <div class="separator">ثبت‌نام کاربر جدید</div>
+
+    <form id="registerForm">
+      <input id="registerUsername" placeholder="نام کاربری جدید" required>
+      <input id="registerPassword" type="password" placeholder="رمز عبور جدید" required>
+      <button id="registerBtn" type="submit">ثبت‌نام</button>
+    </form>
+  </section>
+
+  <section class="panel hidden" id="accountPanel">
+    <div class="section-title">
+      <h2>پنل کاربری</h2>
+      <button id="logoutBtn" class="danger">خروج</button>
+    </div>
+
+    <h3>گروه‌های من</h3>
+    <div id="groupList"></div>
+
+    <div class="actions">
+      <button id="refreshGroupsBtn">بروزرسانی گروه‌ها</button>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="pairPanel">
+    <h2>اتصال گروه</h2>
+    <p>کد اتصال نمایش داده‌شده در ربات را وارد کنید.</p>
+    <input id="pairCode" placeholder="کد اتصال ۸ رقمی">
+    <button id="claimGroupBtn">ثبت و اتصال گروه</button>
+  </section>
+
+  <section class="panel hidden" id="editPanel">
+    <h2>تنظیمات گروه</h2>
+
+    <label>نام گروه</label>
+    <input id="editGroupTitle" placeholder="نام گروه">
+
+    <label>لینک گروه</label>
+    <input id="editGroupLink" placeholder="لینک گروه">
+
+    <label>لینک کانال اجباری</label>
+    <input id="editChannelLink" placeholder="لینک کانال">
+
+    <label>شناسه کانال</label>
+    <input id="editChannelId" placeholder="شناسه داخلی کانال">
+
+    <label class="checkline">
+      <input id="forceSubscription" type="checkbox">
+      عضویت اجباری فعال باشد
+    </label>
+
+    <label class="checkline">
+      <input id="groupEnabled" type="checkbox">
+      ربات در این گروه فعال باشد
+    </label>
+
+    <button id="saveGroupBtn">ذخیره تنظیمات</button>
+    <button id="backGroupsBtn" class="secondary">بازگشت</button>
+  </section>
+
+  <section class="panel hidden" id="ownerPanel">
+    <h2>پنل مدیریت مالک</h2>
+
+    <div class="stats">
+      <div class="stat">
+        <span id="userCount">0</span>
+        <small>کاربران</small>
+      </div>
+      <div class="stat">
+        <span id="groupCount">0</span>
+        <small>گروه‌ها</small>
+      </div>
+      <div class="stat">
+        <span id="sessionCount">0</span>
+        <small>نشست‌ها</small>
+      </div>
+    </div>
+
+    <h3>وضعیت ربات</h3>
+    <p id="botStatus">در حال بررسی...</p>
+    <p id="serverStatus">وضعیت سرور</p>
+    <p id="pollingStatus">وضعیت دریافت پیام‌ها</p>
+    <p id="lastUpdate">آخرین پیام: نامشخص</p>
+
+    <div class="actions">
+      <button id="ownerStartBtn">روشن کردن ربات</button>
+      <button id="ownerStopBtn" class="danger">خاموش کردن ربات</button>
+      <button id="refreshOwnerBtn">بروزرسانی مدیریت</button>
+    </div>
+
+    <h3>فهرست کاربران</h3>
+    <div id="userList"></div>
+  </section>
+
+</main>
+
+<footer>
+  VODKA BOT © ROYAL EDITION
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
