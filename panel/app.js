@@ -1,18 +1,24 @@
 
-const BASE_URL = "https://vodka-bot-1sgi.onrender.com";
+"use strict";
 
-const $ = id => document.getElementById(id);
+const BASE_URL = "";
+const TOKEN_KEY = "vodka_session_token";
 
-let authMode = "login";
-let sessionToken = localStorage.getItem("vodka_session") || "";
-let selectedGroupId = "";
+let token = localStorage.getItem(TOKEN_KEY) || "";
+let currentGroup = null;
+let statusTimer = null;
 
-const tokenKey = id => `vodka_group_${id}`;
+const $ = (id) => document.getElementById(id);
 
-function msg(id, text, type = "") {
-  const el = $(id);
-  el.textContent = text;
-  el.className = "message " + type;
+function showMessage(message, error = false) {
+  const box = $("message");
+  if (!box) return;
+
+  box.textContent = message;
+  box.classList.remove("hidden");
+  box.style.borderColor = error ? "#b94b3f" : "#98712d";
+
+  setTimeout(() => box.classList.add("hidden"), 5000);
 }
 
 async function api(path, options = {}) {
@@ -21,376 +27,385 @@ async function api(path, options = {}) {
     ...(options.headers || {})
   };
 
-  if (sessionToken) {
-    headers.Authorization = `Bearer ${sessionToken}`;
-  }
+  if (token) headers.Authorization = `Bearer ${token}`;
 
   const response = await fetch(BASE_URL + path, {
     ...options,
     headers
   });
 
-  const raw = await response.text();
-  let data = {};
+  const data = await response.json().catch(() => ({}));
 
-  try {
-    data = raw ? JSON.parse(raw) : {};
-  } catch {
-    throw new Error("پاسخ سرور قابل خواندن نیست.");
-  }
-
-  if (!response.ok) {
-    throw new Error(data.message || `خطای ${response.status}`);
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.message || data.error || "خطا در ارتباط با سرور");
   }
 
   return data;
 }
 
-function showAuth() {
-  $("authPanel").classList.remove("hidden");
-  $("accountPanel").classList.add("hidden");
-  $("pairPanel").classList.add("hidden");
-  $("editPanel").classList.add("hidden");
+function setVisible(id, visible) {
+  const element = $(id);
+  if (element) element.classList.toggle("hidden", !visible);
 }
 
-function showAccount() {
-  $("authPanel").classList.add("hidden");
-  $("accountPanel").classList.remove("hidden");
-  $("pairPanel").classList.remove("hidden");
+function showAccount(isOwner = false) {
+  setVisible("authPanel", false);
+  setVisible("accountPanel", true);
+  setVisible("pairPanel", true);
+  setVisible("ownerPanel", isOwner);
+  setVisible("editPanel", false);
 }
 
-function setMode(mode) {
-  authMode = mode;
-
-  $("authSubmit").textContent =
-    mode === "login" ? "ورود به حساب" : "ساخت حساب عمومی";
-
-  $("password").autocomplete =
-    mode === "login" ? "current-password" : "new-password";
-
-  msg("authMessage", "");
+function showLogin() {
+  setVisible("authPanel", true);
+  setVisible("accountPanel", false);
+  setVisible("pairPanel", false);
+  setVisible("ownerPanel", false);
+  setVisible("editPanel", false);
 }
 
-async function submitAuth() {
-  const username = $("username").value.trim();
-  const password = $("password").value;
+async function login(username, password) {
+  const data = await api("/account/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password })
+  });
 
-  try {
-    const data = await api(
-      authMode === "login" ? "/auth/login" : "/auth/register",
-      {
-        method: "POST",
-        body: JSON.stringify({ username, password })
-      }
-    );
+  token = data.token || data.sessionToken || "";
 
-    sessionToken = data.token;
-    localStorage.setItem("vodka_session", sessionToken);
+  if (!token) throw new Error("توکن ورود از سرور دریافت نشد");
 
+  localStorage.setItem(TOKEN_KEY, token);
+  await loadAccount();
+  showMessage("ورود موفقیت‌آمیز بود");
+}
+
+async function register(username, password) {
+  const data = await api("/account/register", {
+    method: "POST",
+    body: JSON.stringify({ username, password })
+  });
+
+  token = data.token || data.sessionToken || "";
+
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
     await loadAccount();
-    msg("authMessage", data.message, "success");
-
-  } catch (e) {
-    msg("authMessage", e.message, "error");
+  } else {
+    showMessage("ثبت‌نام انجام شد؛ اکنون وارد حساب شوید");
   }
 }
 
 async function loadAccount() {
-  try {
-    const data = await api("/auth/me");
+  const data = await api("/account/me");
+  const user = data.user || data;
 
-    $("welcome").textContent =
-      `خوش آمدید، ${data.user.username}`;
+  const isOwner = user.role === "owner";
+  showAccount(isOwner);
 
-    showAccount();
+  await loadGroups();
 
-    await loadGroups();
+  if (isOwner) {
     await loadOwner();
-
-  } catch (e) {
-    sessionToken = "";
-    localStorage.removeItem("vodka_session");
-    showAuth();
-  }
-}
-
-async function loadGroups() {
-  try {
-    const data = await api("/account/groups");
-    const list = $("groupsList");
-
-    list.innerHTML = "";
-
-    if (!data.groups.length) {
-      list.textContent = "هنوز گروهی به حساب اضافه نشده است.";
-      return;
-    }
-
-    data.groups.forEach(g => {
-      const row = document.createElement("button");
-
-      row.className = "group-row";
-      row.textContent =
-        `${g.group_link || g.group_id} — عضویت اجباری: ${g.force_subscription ? "فعال" : "غیرفعال"}`;
-
-      row.onclick = () => selectGroup(g);
-      list.appendChild(row);
-    });
-
-  } catch (e) {
-    $("groupsList").textContent = e.message;
-  }
-}
-
-async function claimGroup() {
-  try {
-    const groupToken = $("groupToken").value.trim();
-
-    const data = await api("/account/claim-group", {
-      method: "POST",
-      body: JSON.stringify({ group_token: groupToken })
-    });
-
-    localStorage.setItem(
-      tokenKey(data.group.group_id),
-      groupToken
-    );
-
-    $("groupToken").value = "";
-
-    msg("claimMessage", data.message, "success");
-    await loadGroups();
-
-  } catch (e) {
-    msg("claimMessage", e.message, "error");
-  }
-}
-
-async function pairGroup() {
-  const code = $("pairCode").value.trim();
-  const group_link = $("groupLink").value.trim();
-  const channel_link = $("channelLink").value.trim();
-
-  if (!/^\d{8}$/.test(code)) {
-    msg("pairMessage", "کد اتصال باید دقیقاً ۸ رقم باشد.", "error");
-    return;
-  }
-
-  try {
-    const data = await api("/group-settings", {
-      method: "POST",
-      headers: {},
-      body: JSON.stringify({
-        code,
-        group_link,
-        channel_link
-      })
-    });
-
-    $("groupToken").value = data.panel_token || "";
-
-    msg(
-      "pairMessage",
-      data.message +
-      " توکن در کادر افزودن گروه قرار گرفت؛ پس از تأیید مدیر در گروه، آن را به حساب اضافه کنید.",
-      "success"
-    );
-
-  } catch (e) {
-    msg("pairMessage", e.message, "error");
-  }
-}
-
-async function selectGroup(group) {
-  selectedGroupId = group.group_id;
-
-  const token = localStorage.getItem(tokenKey(selectedGroupId));
-
-  if (!token) {
-    msg(
-      "claimMessage",
-      "توکن این گروه روی این دستگاه ذخیره نشده است؛ دوباره آن را وارد کنید.",
-      "error"
-    );
-    return;
-  }
-
-  try {
-    const response = await fetch(BASE_URL + "/panel/group", {
-      headers: {
-        "X-Group-Token": token,
-        "Authorization": `Bearer ${sessionToken}`
-      }
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.message || "دریافت تنظیمات ناموفق بود.");
-    }
-
-    const g = data.group;
-
-    $("selectedGroup").textContent =
-      `شناسه گروه: ${g.group_id}`;
-
-    $("editGroupLink").value = g.group_link;
-    $("editChannelLink").value = g.channel_link;
-    $("channelId").value = g.channel_id || "";
-    $("forceSubscription").checked = g.force_subscription;
-
-    $("editPanel").classList.remove("hidden");
-
-    msg("editMessage", "تنظیمات گروه بارگذاری شد.", "success");
-
-  } catch (e) {
-    msg("editMessage", e.message, "error");
-  }
-}
-
-async function saveGroup() {
-  const token = localStorage.getItem(tokenKey(selectedGroupId));
-
-  try {
-    const response = await fetch(BASE_URL + "/panel/group", {
-      method: "PATCH",
-
-      headers: {
-        "Content-Type": "application/json",
-        "X-Group-Token": token,
-        "Authorization": `Bearer ${sessionToken}`
-      },
-
-      body: JSON.stringify({
-        group_link: $("editGroupLink").value.trim(),
-        channel_link: $("editChannelLink").value.trim(),
-        channel_id: $("channelId").value.trim(),
-        force_subscription: $("forceSubscription").checked
-      })
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.message || "ذخیره ناموفق بود.");
-    }
-
-    msg("editMessage", data.message, "success");
-    await loadGroups();
-
-  } catch (e) {
-    msg("editMessage", e.message, "error");
-  }
-}
-
-async function loadOwner() {
-  try {
-    const d = await api("/owner/overview");
-
-    $("ownerPanel").classList.remove("hidden");
-
-    $("ownerStats").textContent =
-      `مالک: ${d.owner} | کاربران: ${d.users_count} | گروه‌ها: ${d.groups_count}`;
-
-  } catch {
-    $("ownerPanel").classList.add("hidden");
-  }
-}
-
-async function ownerAction(path, body = {}) {
-  try {
-    const d = await api(path, {
-      method: "POST",
-      body: JSON.stringify(body)
-    });
-
-    msg("ownerMessage", d.message || "انجام شد.", "success");
-    await loadOwner();
-
-  } catch (e) {
-    msg("ownerMessage", e.message, "error");
-  }
-}
-
-async function refreshStatus() {
-  try {
-    const d = await api("/status");
-    const online = d.server === "online";
-
-    $("serverState").textContent =
-      online ? "آنلاین" : "نامشخص";
-
-    $("botState").textContent =
-      d.botEnabled ? "روشن" : "خاموش";
-
-    $("pollingState").textContent =
-      d.polling === "running" ? "در حال دریافت" : "متوقف";
-
-    $("lastUpdate").textContent =
-      d.lastUpdateAt
-        ? `آخرین پیام: ${d.lastUpdateAt}`
-        : "هنوز پیامی دریافت نشده";
-
-    $("serverBadge").textContent =
-      online ? "SERVER ONLINE" : "SERVER UNKNOWN";
-
-    $("serverBadge").className =
-      "badge " + (online ? "good" : "bad");
-
-  } catch (e) {
-    $("serverBadge").textContent = "اتصال ناموفق";
-    $("serverBadge").className = "badge bad";
+    startStatusRefresh();
   }
 }
 
 async function logout() {
   try {
-    await api("/auth/logout", {
-      method: "POST",
-      body: "{}"
+    await api("/account/logout", { method: "POST" });
+  } catch (_) {}
+
+  token = "";
+  localStorage.removeItem(TOKEN_KEY);
+
+  if (statusTimer) clearInterval(statusTimer);
+
+  showLogin();
+  showMessage("از حساب خارج شدید");
+}
+
+async function loadGroups() {
+  const data = await api("/account/groups");
+  const groups = data.groups || [];
+
+  const list = $("groupList");
+  if (!list) return;
+
+  list.replaceChildren();
+
+  if (!groups.length) {
+    list.textContent = "هنوز گروهی ثبت نشده است.";
+    return;
+  }
+
+  groups.forEach(group => {
+    const row = document.createElement("div");
+    row.className = "group-row";
+
+    const title = document.createElement("strong");
+    title.textContent = group.title || group.name || group.chatId || "گروه بدون نام";
+
+    const button = document.createElement("button");
+    button.textContent = "تنظیمات گروه";
+    button.addEventListener("click", () => openGroup(group));
+
+    row.append(title, button);
+    list.appendChild(row);
+  });
+}
+
+async function claimGroup() {
+  const code = $("pairCode").value.trim();
+
+  if (!/^\d{8}$/.test(code)) {
+    throw new Error("کد اتصال باید ۸ رقم باشد");
+  }
+
+  await api("/account/claim-group", {
+    method: "POST",
+    body: JSON.stringify({ code })
+  });
+
+  $("pairCode").value = "";
+  await loadGroups();
+  showMessage("درخواست اتصال ثبت شد");
+}
+
+function openGroup(group) {
+  currentGroup = group;
+
+  $("editGroupTitle").value = group.title || "";
+  $("editGroupLink").value = group.groupLink || "";
+  $("editChannelLink").value = group.channelLink || "";
+  $("editChannelId").value = group.channelId || "";
+
+  $("forceSubscription").checked = Boolean(group.forceSubscription);
+  $("groupEnabled").checked = group.enabled !== false;
+
+  setVisible("accountPanel", false);
+  setVisible("pairPanel", false);
+  setVisible("editPanel", true);
+}
+
+async function saveGroup() {
+  if (!currentGroup) throw new Error("گروهی انتخاب نشده است");
+
+  const payload = {
+    title: $("editGroupTitle").value.trim(),
+    groupLink: $("editGroupLink").value.trim(),
+    channelLink: $("editChannelLink").value.trim(),
+    channelId: $("editChannelId").value.trim(),
+    forceSubscription: $("forceSubscription").checked,
+    enabled: $("groupEnabled").checked
+  };
+
+  const id = currentGroup.id || currentGroup.chatId;
+
+  await api("/panel/group", {
+    method: "PUT",
+    headers: {
+      "X-Group-ID": String(id || "")
+    },
+    body: JSON.stringify(payload)
+  });
+
+  showMessage("تنظیمات ارسال شد");
+  await loadGroups();
+}
+
+async function loadOwner() {
+  const data = await api("/owner/overview");
+
+  if ($("userCount")) $("userCount").textContent = data.userCount ?? 0;
+  if ($("groupCount")) $("groupCount").textContent = data.groupCount ?? 0;
+  if ($("sessionCount")) $("sessionCount").textContent = data.sessionCount ?? 0;
+
+  const users = data.users || [];
+  const list = $("userList");
+
+  if (!list) return;
+
+  list.replaceChildren();
+
+  users.forEach(user => {
+    const row = document.createElement("div");
+    row.className = "group-row";
+
+    const name = document.createElement("strong");
+    name.textContent = user.username || user.id || "کاربر";
+
+    const state = document.createElement("span");
+    state.textContent = user.disabled ? " مسدود" : " فعال";
+
+    row.append(name, state);
+
+    const button = document.createElement("button");
+    button.textContent = user.disabled ? "فعال‌سازی" : "مسدودسازی";
+
+    button.addEventListener("click", async () => {
+      const action = user.disabled ? "enable" : "disable";
+
+      await api(`/owner/users/${encodeURIComponent(user.id)}/${action}`, {
+        method: "POST"
+      });
+
+      await loadOwner();
+      showMessage("وضعیت کاربر تغییر کرد");
     });
-  } catch {}
 
-  sessionToken = "";
-  localStorage.removeItem("vodka_session");
-  showAuth();
+    row.appendChild(button);
+    list.appendChild(row);
+  });
 }
 
-$("showLogin").onclick = () => setMode("login");
-$("showRegister").onclick = () => setMode("register");
-$("authSubmit").onclick = submitAuth;
-$("claimGroup").onclick = claimGroup;
-$("pairBtn").onclick = pairGroup;
-$("reloadGroups").onclick = loadGroups;
-$("refreshBtn").onclick = refreshStatus;
-$("saveGroup").onclick = saveGroup;
-$("logoutBtn").onclick = logout;
-
-$("ownerStart").onclick =
-  () => ownerAction("/owner/control/start");
-
-$("ownerStop").onclick =
-  () => ownerAction("/owner/control/stop");
-
-$("grantBtn").onclick = () =>
-  ownerAction("/owner/grant-group", {
-    username: $("grantUsername").value.trim(),
-    group_id: $("grantGroupId").value.trim()
+async function ownerControl(action) {
+  await api("/owner/control", {
+    method: "POST",
+    body: JSON.stringify({ action })
   });
 
-$("revokeBtn").onclick = () =>
-  ownerAction("/owner/revoke-group", {
-    username: $("grantUsername").value.trim(),
-    group_id: $("grantGroupId").value.trim()
-  });
-
-setMode("login");
-refreshStatus();
-
-setInterval(refreshStatus, 20000);
-
-if (sessionToken) {
-  loadAccount();
-} else {
-  showAuth();
+  await loadStatus();
+  showMessage("درخواست کنترل ارسال شد");
 }
+
+async function loadStatus() {
+  const data = await api("/status");
+
+  if ($("botStatus")) {
+    $("botStatus").textContent = data.botEnabled ? "ربات روشن است" : "ربات خاموش است";
+  }
+
+  if ($("serverStatus")) {
+    $("serverStatus").textContent = data.ok ? "سرور فعال است" : "سرور غیرفعال است";
+  }
+
+  if ($("pollingStatus")) {
+    $("pollingStatus").textContent = data.pollingRunning
+      ? "دریافت پیام‌ها فعال است"
+      : "دریافت پیام‌ها متوقف است";
+  }
+
+  if ($("lastUpdate")) {
+    $("lastUpdate").textContent = data.lastUpdateAt
+      ? "آخرین پیام: " + new Date(data.lastUpdateAt).toLocaleString("fa-IR")
+      : "آخرین پیام: هنوز ثبت نشده";
+  }
+}
+
+function startStatusRefresh() {
+  if (statusTimer) clearInterval(statusTimer);
+
+  loadStatus().catch(() => {});
+
+  statusTimer = setInterval(() => {
+    loadStatus().catch(() => {});
+  }, 15000);
+}
+
+function bindEvents() {
+  $("loginForm")?.addEventListener("submit", async event => {
+    event.preventDefault();
+
+    try {
+      await login(
+        $("loginUsername").value.trim(),
+        $("loginPassword").value
+      );
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+
+  $("registerForm")?.addEventListener("submit", async event => {
+    event.preventDefault();
+
+    try {
+      await register(
+        $("registerUsername").value.trim(),
+        $("registerPassword").value
+      );
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+
+  $("logoutBtn")?.addEventListener("click", logout);
+
+  $("claimGroupBtn")?.addEventListener("click", async () => {
+    try {
+      await claimGroup();
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+
+  $("saveGroupBtn")?.addEventListener("click", async () => {
+    try {
+      await saveGroup();
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+
+  $("backGroupsBtn")?.addEventListener("click", () => {
+    currentGroup = null;
+    setVisible("editPanel", false);
+    setVisible("accountPanel", true);
+    setVisible("pairPanel", true);
+  });
+
+  $("refreshGroupsBtn")?.addEventListener("click", async () => {
+    try {
+      await loadGroups();
+      showMessage("فهرست گروه‌ها بروزرسانی شد");
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+
+  $("refreshOwnerBtn")?.addEventListener("click", async () => {
+    try {
+      await loadOwner();
+      await loadStatus();
+      showMessage("اطلاعات مدیریت بروزرسانی شد");
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+
+  $("ownerStartBtn")?.addEventListener("click", async () => {
+    try {
+      await ownerControl("start");
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+
+  $("ownerStopBtn")?.addEventListener("click", async () => {
+    try {
+      await ownerControl("stop");
+    } catch (error) {
+      showMessage(error.message, true);
+    }
+  });
+}
+
+async function init() {
+  bindEvents();
+
+  if (!token) {
+    showLogin();
+    return;
+  }
+
+  try {
+    await loadAccount();
+  } catch (error) {
+    token = "";
+    localStorage.removeItem(TOKEN_KEY);
+    showLogin();
+    showMessage("نشست معتبر نیست؛ دوباره وارد شوید", true);
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);
