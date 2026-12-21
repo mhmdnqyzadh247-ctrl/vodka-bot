@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090909"><title>VODKA BOT | ROYAL EDITION</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body><div class="ambient"></div><main class="shell">
+<header class="hero"><div class="crest"><span>V</span><i>♛</i></div><p class="eyebrow">ROYAL MANAGEMENT SYSTEM</p><h1>VODKA <em>BOT</em></h1><p class="sub">پنل عمومی مدیریت هوشمند روبیکا</p><div class="ornament"><span></span> ✦ <span></span></div></header>
+<section class="panel" id="authPanel"><div class="section-head"><div><small>PUBLIC ACCOUNT</small><h2>ورود یا ثبت‌نام</h2></div><span class="crown">♛</span></div>
+<div class="actions"><button id="showLogin" class="btn secondary">ورود</button><button id="showRegister" class="btn primary">ساخت حساب</button></div>
+<label for="username">نام کاربری</label><input id="username" autocomplete="username" placeholder="حداقل ۴ نویسه انگلیسی">
+<label for="password">رمز عبور</label><input id="password" type="password" autocomplete="current-password" placeholder="حداقل ۱۰ نویسه">
+<button id="authSubmit" class="btn primary">ورود به حساب</button><p id="authMessage" class="message" aria-live="polite"></p>
+<p class="hint">حساب‌ها در پایگاه داده سرور ذخیره می‌شوند. رمز عبور به‌صورت هش‌شده نگهداری می‌شود.</p></section>
+<section class="panel hidden" id="accountPanel"><div class="section-head"><div><small>ACCOUNT CENTER</small><h2>حساب کاربری</h2></div><button id="logoutBtn" class="btn danger small">خروج</button></div>
+<p id="welcome" class="muted-line"></p><div class="section-head"><div><small>MY GROUPS</small><h2>گروه‌های من</h2></div><button id="reloadGroups" class="btn secondary small">بروزرسانی</button></div><div id="groupsList" class="group-list">هنوز گروهی به حساب اضافه نشده است.</div>
+<label for="groupToken">توکن اختصاصی گروه</label><input id="groupToken" autocomplete="off" placeholder="توکن دریافتی پس از ثبت اتصال">
+<button id="claimGroup" class="btn primary">افزودن گروه به حساب</button><p id="claimMessage" class="message" aria-live="polite"></p>
+</section>
+<section class="panel hidden" id="ownerPanel"><div class="section-head"><div><small>OWNER COMMAND</small><h2>مدیریت مالک اصلی</h2></div><span class="crown">♛</span></div><p id="ownerStats" class="muted-line"></p><div class="actions"><button id="ownerStart" class="btn primary">روشن‌کردن ربات</button><button id="ownerStop" class="btn danger">خاموش‌کردن ربات</button></div><label for="grantUsername">نام کاربری مدیر</label><input id="grantUsername" placeholder="username"><label for="grantGroupId">شناسه گروه</label><input id="grantGroupId" placeholder="شناسه گروه روبیکا"><div class="actions"><button id="grantBtn" class="btn primary">دادن دسترسی</button><button id="revokeBtn" class="btn danger">لغو دسترسی</button></div><p id="ownerMessage" class="message" aria-live="polite"></p></section>
+<section class="panel hidden" id="pairPanel"><div class="section-head"><div><small>GROUP PAIRING</small><h2>اتصال گروه روبیکا</h2></div><span class="crown">✦</span></div>
+<label for="pairCode">کد اتصال ۸ رقمی</label><input id="pairCode" inputmode="numeric" maxlength="8" placeholder="کد صادرشده با /setup">
+<label for="groupLink">لینک گروه روبیکا</label><input id="groupLink" placeholder="https://rubika.ir/...">
+<label for="channelLink">لینک کانال روبیکا</label><input id="channelLink" placeholder="https://rubika.ir/...">
+<button id="pairBtn" class="btn primary">ثبت و اتصال گروه</button><p id="pairMessage" class="message" aria-live="polite"></p>
+<p class="hint">بعد از ثبت، مدیر ثبت‌کننده باید در گروه دستور /confirmsettings را اجرا کند. توکن گروه را محرمانه نگه دارید.</p></section>
+<section class="panel"><div class="section-head"><div><small>LIVE MONITOR</small><h2>وضعیت سرور و ربات</h2></div><span id="serverBadge" class="badge muted">در حال بررسی</span></div>
+<div class="status-grid"><div class="stat"><span>سرور</span><strong id="serverState">---</strong></div><div class="stat"><span>ربات</span><strong id="botState">---</strong></div><div class="stat"><span>دریافت پیام</span><strong id="pollingState">---</strong></div></div><p id="lastUpdate" class="muted-line">---</p><button id="refreshBtn" class="btn secondary">به‌روزرسانی وضعیت</button></section>
+<section class="panel hidden" id="editPanel"><div class="section-head"><div><small>GROUP SETTINGS</small><h2>تنظیمات گروه انتخاب‌شده</h2></div></div><p id="selectedGroup" class="muted-line"></p>
+<label for="editGroupLink">لینک گروه</label><input id="editGroupLink"><label for="editChannelLink">لینک کانال</label><input id="editChannelLink"><label for="channelId">شناسه کانال (برای بررسی عضویت)</label><input id="channelId"><label class="checkline"><input id="forceSubscription" type="checkbox"> عضویت اجباری فعال باشد</label>
+<button id="saveGroup" class="btn primary">ذخیره تنظیمات</button><p id="editMessage" class="message" aria-live="polite"></p></section>
+<footer><span>VODKA BOT</span> · ROYAL EDITION <small>نسخه عمومی اولیه</small></footer></main><script src="app.js"></script></body></html>
