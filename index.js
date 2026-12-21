@@ -1,3 +1,4 @@
+
 "use strict";
 
 const express = require("express");
@@ -11,7 +12,7 @@ const TOKEN = process.env.RUBIKA_TOKEN;
 const CONTROL_SECRET = process.env.CONTROL_SECRET;
 const BIN_ID = process.env.JSONBIN_BIN_ID;
 const BIN_KEY = process.env.JSONBIN_ACCESS_KEY;
-const OWNER_USERNAME = (process.env.OWNER_USERNAME || "").toLowerCase();
+const OWNER_USERNAME = (process.env.OWNER_USERNAME || "").trim().toLowerCase();
 
 const RUBIKA_API = "https://botapi.rubika.ir/v3";
 const JSONBIN_API = "https://api.jsonbin.io/v3/b";
@@ -19,8 +20,6 @@ const JSONBIN_API = "https://api.jsonbin.io/v3/b";
 app.disable("x-powered-by");
 app.use(express.json({ limit: "100kb" }));
 
-// پنل در همان دامنه سرور ارائه می‌شود.
-// برای WebView اندروید نیز origin برنامه مجاز است.
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   const allowed = [
@@ -68,8 +67,10 @@ function hash(value) {
 
 function safeEqual(a, b) {
   if (!a || !b) return false;
+
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));
+
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
@@ -82,7 +83,9 @@ function cleanUsername(value) {
 }
 
 function validPassword(value) {
-  return typeof value === "string" && value.length >= 10 && value.length <= 128;
+  return typeof value === "string" &&
+    value.length >= 10 &&
+    value.length <= 128;
 }
 
 function publicUser(user) {
@@ -110,7 +113,7 @@ function emptyDatabase() {
 }
 
 // -------------------------
-// ذخیره‌سازی JSONBin
+// پایگاه داده JSONBin
 // -------------------------
 
 let database = emptyDatabase();
@@ -119,7 +122,9 @@ let writeQueue = Promise.resolve();
 
 async function loadDatabase() {
   if (!BIN_ID || !BIN_KEY) {
-    throw new Error("JSONBIN_BIN_ID یا JSONBIN_ACCESS_KEY تنظیم نشده است.");
+    throw new Error(
+      "JSONBIN_BIN_ID یا JSONBIN_ACCESS_KEY تنظیم نشده است."
+    );
   }
 
   const response = await fetch(
@@ -132,16 +137,171 @@ async function loadDatabase() {
   );
 
   if (!response.ok) {
-    throw new Error("خطا در خواندن JSONBin: " + response.status);
+    throw new Error(
+      "خطا در خواندن JSONBin: " + response.status
+    );
   }
 
   const result = await response.json();
+  const record = result.record || {};
+
   database = {
     ...emptyDatabase(),
-    ...(result.record || {})
+    ...record
   };
 
+  let changed = false;
+
+  if (!Array.isArray(database.users)) {
+    database.users = [];
+    changed = true;
+  }
+
+  if (!Array.isArray(database.sessions)) {
+    database.sessions = [];
+    changed = true;
+  }
+
+  if (!Array.isArray(database.pairings)) {
+    database.pairings = [];
+    changed = true;
+  }
+
+  if (!Array.isArray(database.audit)) {
+    database.audit = [];
+    changed = true;
+  }
+
+  // تبدیل ساختار قدیمی groups از object به array
+  const oldGroups = database.groups;
+
+  const entries = Array.isArray(oldGroups)
+    ? oldGroups.map((group, index) => [String(index), group])
+    : oldGroups && typeof oldGroups === "object"
+      ? Object.entries(oldGroups)
+      : [];
+
+  if (!Array.isArray(oldGroups)) {
+    changed = true;
+  }
+
+  database.groups = entries.map(([key, oldGroup]) => {
+    const group = oldGroup && typeof oldGroup === "object"
+      ? oldGroup
+      : {};
+
+    const normalized = {
+      ...group,
+
+      id: group.id || group.group_id || key,
+
+      groupId: group.groupId || group.group_id || key,
+
+      title:
+        group.title ||
+        group.name ||
+        "گروه روبیکا",
+
+      groupLink:
+        group.groupLink ||
+        group.group_link ||
+        "",
+
+      channelLink:
+        group.channelLink ||
+        group.channel_link ||
+        "",
+
+      channelId:
+        group.channelId ||
+        group.channel_id ||
+        null,
+
+      forceSubscription:
+        group.forceSubscription ??
+        group.force_subscription ??
+        false,
+
+      enabled: group.enabled !== false,
+
+      members: Array.isArray(group.members)
+        ? group.members
+        : []
+    };
+
+    if (
+      JSON.stringify(group) !==
+      JSON.stringify(normalized)
+    ) {
+      changed = true;
+    }
+
+    return normalized;
+  });
+
+  // شناسایی مالک با نام کاربری تنظیم‌شده در Render
+  const ownerUsername = cleanUsername(OWNER_USERNAME);
+
+  const owner = ownerUsername
+    ? database.users.find(
+        user =>
+          cleanUsername(user.username) === ownerUsername
+      )
+    : null;
+
+  if (owner) {
+    if (owner.role !== "owner") {
+      owner.role = "owner";
+      changed = true;
+    }
+
+    // اتصال گروه‌های قدیمی به حساب مالک
+    for (const group of database.groups) {
+      if (
+        !group.members.some(
+          member => member.userId === owner.id
+        )
+      ) {
+        group.members.push({
+          userId: owner.id,
+          role: "manager",
+          tokenHash: null
+        });
+
+        changed = true;
+      }
+    }
+
+    console.log("Owner account connected to existing groups.");
+  } else {
+    console.warn(
+      "OWNER_USERNAME با هیچ حسابی تطبیق ندارد. گروه‌ها حفظ شدند."
+    );
+  }
+
+  if (
+    !database.settings ||
+    typeof database.settings !== "object"
+  ) {
+    database.settings = {
+      botEnabled: true,
+      pollingEnabled: true
+    };
+
+    changed = true;
+  }
+
   databaseReady = true;
+
+  if (changed) {
+    await saveDatabase();
+    console.log("Database migration completed.");
+  }
+
+  console.log(
+    "Database loaded. Groups:",
+    database.groups.length
+  );
 }
 
 function saveDatabase() {
@@ -159,7 +319,9 @@ function saveDatabase() {
     );
 
     if (!response.ok) {
-      throw new Error("خطا در ذخیره JSONBin: " + response.status);
+      throw new Error(
+        "خطا در ذخیره JSONBin: " + response.status
+      );
     }
   });
 
@@ -173,6 +335,7 @@ function requireDatabase(req, res, next) {
       message: "پایگاه داده هنوز آماده نیست."
     });
   }
+
   next();
 }
 
@@ -184,12 +347,20 @@ app.use(requireDatabase);
 
 const attempts = new Map();
 
-function rateLimit(key, max = 8, windowMs = 10 * 60 * 1000) {
+function rateLimit(
+  key,
+  max = 8,
+  windowMs = 10 * 60 * 1000
+) {
   const now = Date.now();
   const old = attempts.get(key);
 
   if (!old || now - old.start > windowMs) {
-    attempts.set(key, { start: now, count: 1 });
+    attempts.set(key, {
+      start: now,
+      count: 1
+    });
+
     return true;
   }
 
@@ -221,11 +392,13 @@ function passwordHash(password, salt) {
 // نشست‌های کاربری
 // -------------------------
 
-async function createSession(user, res) {
+async function createSession(user) {
   const token = randomToken(32);
 
   database.sessions = database.sessions.filter(
-    s => s.userId !== user.id || s.expiresAt > Date.now()
+    session =>
+      session.userId !== user.id ||
+      session.expiresAt > Date.now()
   );
 
   database.sessions.push({
@@ -233,7 +406,8 @@ async function createSession(user, res) {
     userId: user.id,
     tokenHash: hash(token),
     createdAt: Date.now(),
-    expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000
+    expiresAt:
+      Date.now() + 30 * 24 * 60 * 60 * 1000
   });
 
   await saveDatabase();
@@ -246,6 +420,7 @@ async function createSession(user, res) {
 
 function authenticate(req, res, next) {
   const header = req.headers.authorization || "";
+
   const token = header.startsWith("Bearer ")
     ? header.slice(7)
     : "";
@@ -258,8 +433,9 @@ function authenticate(req, res, next) {
   }
 
   const session = database.sessions.find(
-    s => safeEqual(s.tokenHash, hash(token)) &&
-      s.expiresAt > Date.now()
+    item =>
+      safeEqual(item.tokenHash, hash(token)) &&
+      item.expiresAt > Date.now()
   );
 
   if (!session) {
@@ -270,7 +446,9 @@ function authenticate(req, res, next) {
   }
 
   const user = database.users.find(
-    u => u.id === session.userId && u.active
+    item =>
+      item.id === session.userId &&
+      item.active
   );
 
   if (!user) {
@@ -282,6 +460,7 @@ function authenticate(req, res, next) {
 
   req.user = user;
   req.session = session;
+
   next();
 }
 
@@ -292,6 +471,7 @@ function ownerOnly(req, res, next) {
       message: "دسترسی مالک لازم است."
     });
   }
+
   next();
 }
 
@@ -316,21 +496,34 @@ app.post("/auth/register", async (req, res) => {
     const username = cleanUsername(req.body.username);
     const password = req.body.password;
 
-    if (username.length < 3 || !validPassword(password)) {
+    if (
+      username.length < 3 ||
+      !validPassword(password)
+    ) {
       return res.status(400).json({
         ok: false,
-        message: "نام کاربری حداقل ۳ حرف و رمز عبور حداقل ۱۰ کاراکتر باشد."
+        message:
+          "نام کاربری حداقل ۳ حرف و رمز عبور حداقل ۱۰ کاراکتر باشد."
       });
     }
 
-    if (!rateLimit("register:" + (req.ip || "unknown"), 5)) {
+    if (
+      !rateLimit(
+        "register:" + (req.ip || "unknown"),
+        5
+      )
+    ) {
       return res.status(429).json({
         ok: false,
         message: "تعداد درخواست‌ها زیاد است."
       });
     }
 
-    if (database.users.some(u => u.username === username)) {
+    if (
+      database.users.some(
+        user => user.username === username
+      )
+    ) {
       return res.status(409).json({
         ok: false,
         message: "این نام کاربری قبلاً ثبت شده است."
@@ -341,7 +534,8 @@ app.post("/auth/register", async (req, res) => {
     const passHash = await passwordHash(password, salt);
 
     const isOwner =
-      OWNER_USERNAME && username === OWNER_USERNAME;
+      OWNER_USERNAME &&
+      username === cleanUsername(OWNER_USERNAME);
 
     const user = {
       id: randomToken(12),
@@ -354,7 +548,9 @@ app.post("/auth/register", async (req, res) => {
     };
 
     database.users.push(user);
+
     audit("register", user.id);
+
     const result = await createSession(user);
 
     res.status(201).json({
@@ -363,6 +559,7 @@ app.post("/auth/register", async (req, res) => {
     });
   } catch (error) {
     console.error("Register:", error.message);
+
     res.status(500).json({
       ok: false,
       message: "خطا در ثبت‌نام."
@@ -374,6 +571,7 @@ app.post("/auth/login", async (req, res) => {
   try {
     const username = cleanUsername(req.body.username);
     const password = req.body.password || "";
+
     const key = "login:" + (req.ip || "unknown");
 
     if (!rateLimit(key, 10)) {
@@ -384,7 +582,7 @@ app.post("/auth/login", async (req, res) => {
     }
 
     const user = database.users.find(
-      u => u.username === username
+      item => item.username === username
     );
 
     if (!user || !user.active) {
@@ -394,7 +592,10 @@ app.post("/auth/login", async (req, res) => {
       });
     }
 
-    const check = await passwordHash(password, user.salt);
+    const check = await passwordHash(
+      password,
+      user.salt
+    );
 
     if (!safeEqual(check, user.passwordHash)) {
       return res.status(401).json({
@@ -404,6 +605,7 @@ app.post("/auth/login", async (req, res) => {
     }
 
     const result = await createSession(user);
+
     audit("login", user.id);
 
     res.json({
@@ -412,6 +614,7 @@ app.post("/auth/login", async (req, res) => {
     });
   } catch (error) {
     console.error("Login:", error.message);
+
     res.status(500).json({
       ok: false,
       message: "خطا در ورود."
@@ -428,7 +631,7 @@ app.get("/auth/me", authenticate, (req, res) => {
 
 app.post("/auth/logout", authenticate, async (req, res) => {
   database.sessions = database.sessions.filter(
-    s => s.id !== req.session.id
+    session => session.id !== req.session.id
   );
 
   await saveDatabase();
@@ -445,121 +648,173 @@ app.post("/auth/logout", authenticate, async (req, res) => {
 
 app.get("/account/sessions", authenticate, (req, res) => {
   const sessions = database.sessions
-    .filter(s => s.userId === req.user.id)
-    .map(s => ({
-      id: s.id,
-      createdAt: s.createdAt,
-      expiresAt: s.expiresAt,
-      current: s.id === req.session.id
+    .filter(session => session.userId === req.user.id)
+    .map(session => ({
+      id: session.id,
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt,
+      current: session.id === req.session.id
     }));
-
-  res.json({ ok: true, sessions });
-});
-
-app.post("/account/sessions/revoke-others", authenticate, async (req, res) => {
-  database.sessions = database.sessions.filter(
-    s => s.userId !== req.user.id || s.id === req.session.id
-  );
-
-  await saveDatabase();
 
   res.json({
     ok: true,
-    message: "نشست‌های دیگر لغو شدند."
+    sessions
   });
 });
 
+app.post(
+  "/account/sessions/revoke-others",
+  authenticate,
+  async (req, res) => {
+    database.sessions = database.sessions.filter(
+      session =>
+        session.userId !== req.user.id ||
+        session.id === req.session.id
+    );
+
+    await saveDatabase();
+
+    res.json({
+      ok: true,
+      message: "نشست‌های دیگر لغو شدند."
+    });
+  }
+);
+
 // -------------------------
-// گروه‌ها و کد اتصال
+// گروه‌ها
 // -------------------------
 
 function userGroups(userId) {
   return database.groups.filter(
-    g => g.members.some(m => m.userId === userId)
+    group =>
+      Array.isArray(group.members) &&
+      group.members.some(
+        member => member.userId === userId
+      )
   );
 }
 
 function findGroupAccess(user, groupId, groupToken) {
-  const group = database.groups.find(g => g.id === groupId);
+  const group = database.groups.find(
+    item => item.id === groupId
+  );
+
   if (!group) return null;
 
-  if (user.role === "owner") return group;
+  if (user.role === "owner") {
+    return group;
+  }
 
   const member = group.members.find(
-    m => m.userId === user.id
+    item => item.userId === user.id
   );
 
   if (!member) return null;
 
-  if (groupToken && member.tokenHash &&
-      safeEqual(member.tokenHash, hash(groupToken))) {
+  // عضویت معتبر حساب برای دسترسی کافی است.
+  // اگر توکن برای عضو تعریف شده باشد، باید صحیح باشد.
+  if (!member.tokenHash) {
     return group;
   }
 
-  if (!groupToken) return group;
+  if (!groupToken) {
+    return null;
+  }
+
+  if (
+    safeEqual(
+      member.tokenHash,
+      hash(groupToken)
+    )
+  ) {
+    return group;
+  }
+
   return null;
 }
 
 app.get("/account/groups", authenticate, (req, res) => {
-  const groups = userGroups(req.user.id).map(g => ({
-    id: g.id,
-    title: g.title,
-    groupId: g.groupId,
-    groupLink: g.groupLink || "",
-    channelLink: g.channelLink || "",
-    forceSubscription: !!g.forceSubscription,
-    enabled: g.enabled !== false,
-    role: g.members.find(m => m.userId === req.user.id)?.role || "member"
+  const groups = userGroups(req.user.id).map(group => ({
+    id: group.id,
+    title: group.title,
+    groupId: group.groupId,
+    groupLink: group.groupLink || "",
+    channelLink: group.channelLink || "",
+    forceSubscription: !!group.forceSubscription,
+    enabled: group.enabled !== false,
+    role:
+      group.members.find(
+        member => member.userId === req.user.id
+      )?.role || "member"
   }));
 
-  res.json({ ok: true, groups });
+  res.json({
+    ok: true,
+    groups
+  });
 });
 
-app.post("/account/claim-group", authenticate, async (req, res) => {
-  try {
-    const code = String(req.body.code || "").trim();
+app.post(
+  "/account/claim-group",
+  authenticate,
+  async (req, res) => {
+    try {
+      const code = String(req.body.code || "").trim();
 
-    if (!/^\d{8}$/.test(code)) {
-      return res.status(400).json({
-        ok: false,
-        message: "کد اتصال باید ۸ رقم باشد."
-      });
-    }
+      if (!/^\d{8}$/.test(code)) {
+        return res.status(400).json({
+          ok: false,
+          message: "کد اتصال باید ۸ رقم باشد."
+        });
+      }
 
-    const pairing = database.pairings.find(
-      p => safeEqual(p.codeHash, hash(code)) &&
-        p.expiresAt > Date.now() &&
-        !p.used
-    );
+      const pairing = database.pairings.find(
+        item =>
+          safeEqual(item.codeHash, hash(code)) &&
+          item.expiresAt > Date.now() &&
+          !item.used
+      );
 
-    if (!pairing) {
-      return res.status(400).json({
-        ok: false,
-        message: "کد نامعتبر یا منقضی شده است."
-      });
-    }
+      if (!pairing) {
+        return res.status(400).json({
+          ok: false,
+          message: "کد نامعتبر یا منقضی شده است."
+        });
+      }
 
-    let group = database.groups.find(
-      g => g.groupId === pairing.groupId
-    );
+      let group = database.groups.find(
+        item => item.groupId === pairing.groupId
+      );
 
-    if (!group) {
-      group = {
-        id: randomToken(12),
-        groupId: pairing.groupId,
-        title: pairing.title || "گروه جدید",
-        groupLink: "",
-        channelLink: "",
-        channelId: null,
-        forceSubscription: false,
-        enabled: true,
-        members: [],
-        createdAt: Date.now()
-      };
-      database.groups.push(group);
-    }
+      if (!group) {
+        group = {
+          id: randomToken(12),
+          groupId: pairing.groupId,
+          title: pairing.title || "گروه جدید",
+          groupLink: "",
+          channelLink: "",
+          channelId: null,
+          forceSubscription: false,
+          enabled: true,
+          members: [],
+          createdAt: Date.now()
+        };
 
-    if (!group.members.some(m => m.userId === req.user.id)) {
+        database.groups.push(group);
+      }
+
+      if (
+        group.members.some(
+          member => member.userId === req.user.id
+        )
+      ) {
+        return res.status(409).json({
+          ok: false,
+          message: "این گروه قبلاً به حساب شما اضافه شده است."
+        });
+      }
+
       const groupToken = randomToken(24);
 
       group.members.push({
@@ -577,7 +832,7 @@ app.post("/account/claim-group", authenticate, async (req, res) => {
 
       await saveDatabase();
 
-      return res.json({
+      res.json({
         ok: true,
         group: {
           id: group.id,
@@ -586,20 +841,16 @@ app.post("/account/claim-group", authenticate, async (req, res) => {
         },
         groupToken
       });
-    }
+    } catch (error) {
+      console.error("Claim group:", error.message);
 
-    return res.status(409).json({
-      ok: false,
-      message: "این گروه قبلاً به حساب شما اضافه شده است."
-    });
-  } catch (error) {
-    console.error("Claim group:", error.message);
-    res.status(500).json({
-      ok: false,
-      message: "خطا در اتصال گروه."
-    });
+      res.status(500).json({
+        ok: false,
+        message: "خطا در اتصال گروه."
+      });
+    }
   }
-});
+);
 
 // -------------------------
 // تنظیمات گروه
@@ -637,182 +888,247 @@ app.get("/panel/group", authenticate, (req, res) => {
   });
 });
 
-app.patch("/panel/group", authenticate, async (req, res) => {
-  const groupId = String(req.body.groupId || req.query.groupId || "");
-  const groupToken = req.headers["x-group-token"];
+app.patch(
+  "/panel/group",
+  authenticate,
+  async (req, res) => {
+    const groupId = String(
+      req.body.groupId || req.query.groupId || ""
+    );
 
-  const group = findGroupAccess(
-    req.user,
-    groupId,
-    groupToken
-  );
+    const groupToken = req.headers["x-group-token"];
 
-  if (!group) {
-    return res.status(403).json({
-      ok: false,
-      message: "دسترسی به این گروه ندارید."
-    });
-  }
+    const group = findGroupAccess(
+      req.user,
+      groupId,
+      groupToken
+    );
 
-  const allowedFields = [
-    "title",
-    "groupLink",
-    "channelLink",
-    "channelId",
-    "forceSubscription",
-    "enabled"
-  ];
+    if (!group) {
+      return res.status(403).json({
+        ok: false,
+        message: "دسترسی به این گروه ندارید."
+      });
+    }
 
-  for (const field of allowedFields) {
-    if (Object.prototype.hasOwnProperty.call(req.body, field)) {
-      if (field === "forceSubscription" || field === "enabled") {
-        group[field] = Boolean(req.body[field]);
-      } else {
-        group[field] = String(req.body[field]).slice(0, 500);
+    const allowedFields = [
+      "title",
+      "groupLink",
+      "channelLink",
+      "channelId",
+      "forceSubscription",
+      "enabled"
+    ];
+
+    for (const field of allowedFields) {
+      if (
+        Object.prototype.hasOwnProperty.call(
+          req.body,
+          field
+        )
+      ) {
+        if (
+          field === "forceSubscription" ||
+          field === "enabled"
+        ) {
+          group[field] = Boolean(req.body[field]);
+        } else {
+          group[field] = String(
+            req.body[field]
+          ).slice(0, 500);
+        }
       }
     }
+
+    audit("update_group", req.user.id, {
+      groupId: group.id
+    });
+
+    await saveDatabase();
+
+    res.json({
+      ok: true,
+      message: "تنظیمات ذخیره شد."
+    });
   }
-
-  audit("update_group", req.user.id, {
-    groupId: group.id
-  });
-
-  await saveDatabase();
-
-  res.json({
-    ok: true,
-    message: "تنظیمات ذخیره شد."
-  });
-});
+);
 
 // -------------------------
-// مالک اصلی
+// پنل مالک
 // -------------------------
 
-app.get("/owner/overview", authenticate, ownerOnly, (req, res) => {
-  res.json({
-    ok: true,
-    stats: {
-      users: database.users.length,
-      groups: database.groups.length,
-      activeSessions: database.sessions.filter(
-        s => s.expiresAt > Date.now()
-      ).length,
-      botEnabled: database.settings.botEnabled,
-      pollingEnabled: database.settings.pollingEnabled
-    },
-    users: database.users.map(publicUser),
-    groups: database.groups.map(g => ({
-      id: g.id,
-      title: g.title,
-      groupId: g.groupId,
-      members: g.members.length,
-      enabled: g.enabled !== false
-    })),
-    audit: database.audit.slice(0, 50)
-  });
-});
+app.get(
+  "/owner/overview",
+  authenticate,
+  ownerOnly,
+  (req, res) => {
+    res.json({
+      ok: true,
 
-app.post("/owner/grant-group", authenticate, ownerOnly, async (req, res) => {
-  const username = cleanUsername(req.body.username);
-  const groupId = String(req.body.groupId || "");
+      stats: {
+        users: database.users.length,
+        groups: database.groups.length,
 
-  const user = database.users.find(
-    u => u.username === username
-  );
+        activeSessions: database.sessions.filter(
+          session => session.expiresAt > Date.now()
+        ).length,
 
-  const group = database.groups.find(
-    g => g.id === groupId || g.groupId === groupId
-  );
+        botEnabled: database.settings.botEnabled,
+        pollingEnabled: database.settings.pollingEnabled
+      },
 
-  if (!user || !group) {
-    return res.status(404).json({
-      ok: false,
-      message: "کاربر یا گروه پیدا نشد."
+      users: database.users.map(publicUser),
+
+      groups: database.groups.map(group => ({
+        id: group.id,
+        title: group.title,
+        groupId: group.groupId,
+        members: group.members.length,
+        enabled: group.enabled !== false
+      })),
+
+      audit: database.audit.slice(0, 50)
     });
   }
+);
 
-  if (!group.members.some(m => m.userId === user.id)) {
-    group.members.push({
-      userId: user.id,
-      role: "manager",
-      tokenHash: null
+app.post(
+  "/owner/grant-group",
+  authenticate,
+  ownerOnly,
+  async (req, res) => {
+    const username = cleanUsername(req.body.username);
+    const groupId = String(req.body.groupId || "");
+
+    const user = database.users.find(
+      item => item.username === username
+    );
+
+    const group = database.groups.find(
+      item =>
+        item.id === groupId ||
+        item.groupId === groupId
+    );
+
+    if (!user || !group) {
+      return res.status(404).json({
+        ok: false,
+        message: "کاربر یا گروه پیدا نشد."
+      });
+    }
+
+    if (
+      !group.members.some(
+        member => member.userId === user.id
+      )
+    ) {
+      group.members.push({
+        userId: user.id,
+        role: "manager",
+        tokenHash: null
+      });
+    }
+
+    audit("owner_grant_group", req.user.id, {
+      username,
+      groupId: group.id
     });
+
+    await saveDatabase();
+
+    res.json({ ok: true });
   }
+);
 
-  audit("owner_grant_group", req.user.id, {
-    username,
-    groupId: group.id
-  });
+app.post(
+  "/owner/revoke-group",
+  authenticate,
+  ownerOnly,
+  async (req, res) => {
+    const username = cleanUsername(req.body.username);
+    const groupId = String(req.body.groupId || "");
 
-  await saveDatabase();
+    const user = database.users.find(
+      item => item.username === username
+    );
 
-  res.json({ ok: true });
-});
+    const group = database.groups.find(
+      item =>
+        item.id === groupId ||
+        item.groupId === groupId
+    );
 
-app.post("/owner/revoke-group", authenticate, ownerOnly, async (req, res) => {
-  const username = cleanUsername(req.body.username);
-  const groupId = String(req.body.groupId || "");
+    if (!user || !group) {
+      return res.status(404).json({
+        ok: false,
+        message: "کاربر یا گروه پیدا نشد."
+      });
+    }
 
-  const user = database.users.find(
-    u => u.username === username
-  );
+    group.members = group.members.filter(
+      member => member.userId !== user.id
+    );
 
-  const group = database.groups.find(
-    g => g.id === groupId || g.groupId === groupId
-  );
-
-  if (!user || !group) {
-    return res.status(404).json({
-      ok: false,
-      message: "کاربر یا گروه پیدا نشد."
+    audit("owner_revoke_group", req.user.id, {
+      username,
+      groupId: group.id
     });
+
+    await saveDatabase();
+
+    res.json({ ok: true });
   }
+);
 
-  group.members = group.members.filter(
-    m => m.userId !== user.id
-  );
+app.post(
+  "/owner/users/:id/disable",
+  authenticate,
+  ownerOnly,
+  async (req, res) => {
+    const user = database.users.find(
+      item => item.id === req.params.id
+    );
 
-  audit("owner_revoke_group", req.user.id, {
-    username,
-    groupId: group.id
-  });
+    if (!user || user.role === "owner") {
+      return res.status(404).json({ ok: false });
+    }
 
-  await saveDatabase();
+    user.active = false;
 
-  res.json({ ok: true });
-});
+    database.sessions = database.sessions.filter(
+      session => session.userId !== user.id
+    );
 
-app.post("/owner/users/:id/disable", authenticate, ownerOnly, async (req, res) => {
-  const user = database.users.find(u => u.id === req.params.id);
+    audit("disable_user", req.user.id, {
+      target: user.id
+    });
 
-  if (!user || user.role === "owner") {
-    return res.status(404).json({ ok: false });
+    await saveDatabase();
+
+    res.json({ ok: true });
   }
+);
 
-  user.active = false;
-  database.sessions = database.sessions.filter(
-    s => s.userId !== user.id
-  );
+app.post(
+  "/owner/users/:id/enable",
+  authenticate,
+  ownerOnly,
+  async (req, res) => {
+    const user = database.users.find(
+      item => item.id === req.params.id
+    );
 
-  audit("disable_user", req.user.id, { target: user.id });
-  await saveDatabase();
+    if (!user) {
+      return res.status(404).json({ ok: false });
+    }
 
-  res.json({ ok: true });
-});
+    user.active = true;
 
-app.post("/owner/users/:id/enable", authenticate, ownerOnly, async (req, res) => {
-  const user = database.users.find(u => u.id === req.params.id);
+    await saveDatabase();
 
-  if (!user) {
-    return res.status(404).json({ ok: false });
+    res.json({ ok: true });
   }
-
-  user.active = true;
-  await saveDatabase();
-
-  res.json({ ok: true });
-});
+);
 
 // -------------------------
 // کنترل ربات
@@ -825,37 +1141,53 @@ let lastUpdateAt = null;
 let lastError = null;
 let updateOffset = 0;
 
-app.post("/owner/control/start", authenticate, ownerOnly, async (req, res) => {
-  database.settings.botEnabled = true;
-  database.settings.pollingEnabled = true;
-  pollingEnabled = true;
+app.post(
+  "/owner/control/start",
+  authenticate,
+  ownerOnly,
+  async (req, res) => {
+    database.settings.botEnabled = true;
+    database.settings.pollingEnabled = true;
+    pollingEnabled = true;
 
-  await saveDatabase();
+    await saveDatabase();
 
-  res.json({
-    ok: true,
-    message: "دریافت پیام‌ها فعال شد."
-  });
-});
+    res.json({
+      ok: true,
+      message: "دریافت پیام‌ها فعال شد."
+    });
+  }
+);
 
-app.post("/owner/control/stop", authenticate, ownerOnly, async (req, res) => {
-  database.settings.botEnabled = false;
-  database.settings.pollingEnabled = false;
-  pollingEnabled = false;
+app.post(
+  "/owner/control/stop",
+  authenticate,
+  ownerOnly,
+  async (req, res) => {
+    database.settings.botEnabled = false;
+    database.settings.pollingEnabled = false;
+    pollingEnabled = false;
 
-  await saveDatabase();
+    await saveDatabase();
 
-  res.json({
-    ok: true,
-    message: "دریافت پیام‌ها متوقف شد."
-  });
-});
+    res.json({
+      ok: true,
+      message: "دریافت پیام‌ها متوقف شد."
+    });
+  }
+);
 
-// مسیرهای قدیمی فقط با secret سرور قابل استفاده‌اند.
 function controlSecret(req, res, next) {
-  if (!safeEqual(req.headers["x-control-secret"], CONTROL_SECRET)) {
+  if (
+    !CONTROL_SECRET ||
+    !safeEqual(
+      req.headers["x-control-secret"],
+      CONTROL_SECRET
+    )
+  ) {
     return res.status(403).json({ ok: false });
   }
+
   next();
 }
 
@@ -863,7 +1195,9 @@ app.post("/control/start", controlSecret, async (req, res) => {
   pollingEnabled = true;
   database.settings.botEnabled = true;
   database.settings.pollingEnabled = true;
+
   await saveDatabase();
+
   res.json({ ok: true });
 });
 
@@ -871,7 +1205,9 @@ app.post("/control/stop", controlSecret, async (req, res) => {
   pollingEnabled = false;
   database.settings.botEnabled = false;
   database.settings.pollingEnabled = false;
+
   await saveDatabase();
+
   res.json({ ok: true });
 });
 
@@ -898,9 +1234,14 @@ async function rubika(method, body = {}) {
 
   const data = await response.json();
 
-  if (!response.ok || data.status === "ERROR") {
+  if (
+    !response.ok ||
+    data.status === "ERROR"
+  ) {
     throw new Error(
-      data.message || data.error || "Rubika API error"
+      data.message ||
+      data.error ||
+      "Rubika API error"
     );
   }
 
@@ -922,7 +1263,11 @@ async function handleMessage(message) {
   if (!message) return;
 
   const text = String(message.text || "").trim();
-  const chatId = message.chat_id || message.chat?.chat_id;
+
+  const chatId =
+    message.chat_id ||
+    message.chat?.chat_id;
+
   const senderId =
     message.sender_id ||
     message.from_id ||
@@ -935,6 +1280,7 @@ async function handleMessage(message) {
       chatId,
       "به VODKA BOT خوش آمدید.\nبرای اتصال گروه، دستور /setup را در گروه ارسال کنید."
     );
+
     return;
   }
 
@@ -944,7 +1290,9 @@ async function handleMessage(message) {
     );
 
     database.pairings = database.pairings.filter(
-      p => p.expiresAt > Date.now() && !p.used
+      pairing =>
+        pairing.expiresAt > Date.now() &&
+        !pairing.used
     );
 
     database.pairings.push({
@@ -961,9 +1309,11 @@ async function handleMessage(message) {
 
     await sendMessage(
       chatId,
-      "کد اتصال گروه:\n" + code +
+      "کد اتصال گروه:\n" +
+      code +
       "\nاین کد ۱۰ دقیقه اعتبار دارد. آن را در پنل وارد کنید."
     );
+
     return;
   }
 
@@ -972,6 +1322,7 @@ async function handleMessage(message) {
       chatId,
       "برای اتصال گروه از /setup استفاده کنید.\nمدیریت دسترسی‌ها از پنل وب انجام می‌شود."
     );
+
     return;
   }
 
@@ -989,6 +1340,7 @@ async function handleMessage(message) {
 
 async function pollingLoop() {
   if (pollingLoopStarted) return;
+
   pollingLoopStarted = true;
 
   while (true) {
@@ -1014,7 +1366,9 @@ async function pollingLoop() {
 
       for (const update of updates) {
         const updateId = Number(
-          update.update_id || update.id || 0
+          update.update_id ||
+          update.id ||
+          0
         );
 
         if (updateId >= updateOffset) {
@@ -1029,24 +1383,35 @@ async function pollingLoop() {
         try {
           await handleMessage(message);
         } catch (error) {
-          console.error("Message error:", error.message);
+          console.error(
+            "Message error:",
+            error.message
+          );
         }
 
         lastUpdateAt = Date.now();
       }
 
       lastError = null;
-      await sleep(updates.length ? 300 : 1200);
+
+      await sleep(
+        updates.length ? 300 : 1200
+      );
     } catch (error) {
       lastError = error.message;
-      console.error("Polling error:", error.message);
+
+      console.error(
+        "Polling error:",
+        error.message
+      );
+
       await sleep(5000);
     }
   }
 }
 
 // -------------------------
-// وضعیت و آزمایش
+// وضعیت سرور
 // -------------------------
 
 app.get("/status", (req, res) => {
@@ -1066,6 +1431,7 @@ app.get("/status", (req, res) => {
 app.get("/test-rubika", async (req, res) => {
   try {
     const result = await rubika("getMe", {});
+
     res.json({
       ok: true,
       message: "ارتباط با روبیکا برقرار است.",
@@ -1082,6 +1448,7 @@ app.get("/test-rubika", async (req, res) => {
 app.get("/test-jsonbin", controlSecret, async (req, res) => {
   try {
     await saveDatabase();
+
     res.json({
       ok: true,
       message: "JSONBin آماده است."
@@ -1119,13 +1486,20 @@ async function startServer() {
       database.settings.botEnabled !== false;
 
     app.listen(PORT, () => {
-      console.log("VODKA BOT server started on port " + PORT);
+      console.log(
+        "VODKA BOT server started on port " + PORT
+      );
+
       console.log("Panel: /panel/");
     });
 
     pollingLoop();
   } catch (error) {
-    console.error("Startup failed:", error.message);
+    console.error(
+      "Startup failed:",
+      error.message
+    );
+
     process.exit(1);
   }
 }
