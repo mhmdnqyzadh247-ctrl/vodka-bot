@@ -3,12 +3,13 @@
 
 const BASE_URL = "";
 const TOKEN_KEY = "vodka_session_token";
+const GROUP_TOKEN_PREFIX = "vodka_group_token_";
 
 let token = localStorage.getItem(TOKEN_KEY) || "";
 let currentGroup = null;
 let statusTimer = null;
 
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
 
 function showMessage(message, error = false) {
   const box = $("message");
@@ -18,26 +19,39 @@ function showMessage(message, error = false) {
   box.classList.remove("hidden");
   box.style.borderColor = error ? "#b94b3f" : "#98712d";
 
-  setTimeout(() => box.classList.add("hidden"), 5000);
+  clearTimeout(showMessage.timer);
+  showMessage.timer = setTimeout(() => {
+    box.classList.add("hidden");
+  }, 5000);
 }
 
 async function api(path, options = {}) {
   const headers = {
-    "Content-Type": "application/json",
+    ...(options.body ? { "Content-Type": "application/json" } : {}),
     ...(options.headers || {})
   };
 
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
 
-  const response = await fetch(BASE_URL + path, {
-    ...options,
-    headers
-  });
+  let response;
+
+  try {
+    response = await fetch(BASE_URL + path, {
+      ...options,
+      headers
+    });
+  } catch {
+    throw new Error("ارتباط با سرور برقرار نشد.");
+  }
 
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok || data.ok === false) {
-    throw new Error(data.message || data.error || "خطا در ارتباط با سرور");
+    throw new Error(
+      data.message || data.error || `خطای سرور: ${response.status}`
+    );
   }
 
   return data;
@@ -45,15 +59,9 @@ async function api(path, options = {}) {
 
 function setVisible(id, visible) {
   const element = $(id);
-  if (element) element.classList.toggle("hidden", !visible);
-}
-
-function showAccount(isOwner = false) {
-  setVisible("authPanel", false);
-  setVisible("accountPanel", true);
-  setVisible("pairPanel", true);
-  setVisible("ownerPanel", isOwner);
-  setVisible("editPanel", false);
+  if (element) {
+    element.classList.toggle("hidden", !visible);
+  }
 }
 
 function showLogin() {
@@ -64,65 +72,106 @@ function showLogin() {
   setVisible("editPanel", false);
 }
 
+function showAccount(isOwner) {
+  setVisible("authPanel", false);
+  setVisible("accountPanel", true);
+  setVisible("pairPanel", true);
+  setVisible("ownerPanel", isOwner);
+  setVisible("editPanel", false);
+}
+
+function groupToken(groupId) {
+  return localStorage.getItem(GROUP_TOKEN_PREFIX + groupId) || "";
+}
+
+// -------------------------
+// ورود و ثبت‌نام
+// -------------------------
+
 async function login(username, password) {
-  const data = await api("/account/login", {
+  const data = await api("/auth/login", {
     method: "POST",
     body: JSON.stringify({ username, password })
   });
 
-  token = data.token || data.sessionToken || "";
+  if (!data.token) {
+    throw new Error("توکن ورود دریافت نشد.");
+  }
 
-  if (!token) throw new Error("توکن ورود از سرور دریافت نشد");
-
+  token = data.token;
   localStorage.setItem(TOKEN_KEY, token);
+
   await loadAccount();
-  showMessage("ورود موفقیت‌آمیز بود");
+  showMessage("با موفقیت وارد حساب شدید.");
 }
 
 async function register(username, password) {
-  const data = await api("/account/register", {
+  if (username.length < 3) {
+    throw new Error("نام کاربری باید حداقل ۳ حرف باشد.");
+  }
+
+  if (password.length < 10) {
+    throw new Error("رمز عبور باید حداقل ۱۰ کاراکتر باشد.");
+  }
+
+  const data = await api("/auth/register", {
     method: "POST",
     body: JSON.stringify({ username, password })
   });
 
-  token = data.token || data.sessionToken || "";
-
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-    await loadAccount();
-  } else {
-    showMessage("ثبت‌نام انجام شد؛ اکنون وارد حساب شوید");
+  if (!data.token) {
+    throw new Error("ثبت‌نام انجام شد اما توکن دریافت نشد.");
   }
-}
 
-async function loadAccount() {
-  const data = await api("/account/me");
-  const user = data.user || data;
+  token = data.token;
+  localStorage.setItem(TOKEN_KEY, token);
 
-  const isOwner = user.role === "owner";
-  showAccount(isOwner);
-
-  await loadGroups();
-
-  if (isOwner) {
-    await loadOwner();
-    startStatusRefresh();
-  }
+  await loadAccount();
+  showMessage("ثبت‌نام با موفقیت انجام شد.");
 }
 
 async function logout() {
   try {
-    await api("/account/logout", { method: "POST" });
+    await api("/auth/logout", { method: "POST" });
   } catch (_) {}
 
   token = "";
   localStorage.removeItem(TOKEN_KEY);
 
-  if (statusTimer) clearInterval(statusTimer);
+  if (statusTimer) {
+    clearInterval(statusTimer);
+    statusTimer = null;
+  }
 
   showLogin();
-  showMessage("از حساب خارج شدید");
+  showMessage("از حساب خارج شدید.");
 }
+
+// -------------------------
+// اطلاعات حساب
+// -------------------------
+
+async function loadAccount() {
+  const data = await api("/auth/me");
+  const user = data.user;
+
+  if (!user) {
+    throw new Error("اطلاعات حساب دریافت نشد.");
+  }
+
+  showAccount(user.role === "owner");
+
+  await loadGroups();
+
+  if (user.role === "owner") {
+    await loadOwner();
+    startStatusRefresh();
+  }
+}
+
+// -------------------------
+// مدیریت گروه‌ها
+// -------------------------
 
 async function loadGroups() {
   const data = await api("/account/groups");
@@ -134,7 +183,9 @@ async function loadGroups() {
   list.replaceChildren();
 
   if (!groups.length) {
-    list.textContent = "هنوز گروهی ثبت نشده است.";
+    const empty = document.createElement("p");
+    empty.textContent = "هنوز گروهی ثبت نشده است.";
+    list.appendChild(empty);
     return;
   }
 
@@ -143,13 +194,24 @@ async function loadGroups() {
     row.className = "group-row";
 
     const title = document.createElement("strong");
-    title.textContent = group.title || group.name || group.chatId || "گروه بدون نام";
+    title.textContent = group.title || "گروه بدون نام";
+
+    const details = document.createElement("p");
+    details.textContent =
+      group.enabled ? "وضعیت: فعال" : "وضعیت: غیرفعال";
 
     const button = document.createElement("button");
     button.textContent = "تنظیمات گروه";
-    button.addEventListener("click", () => openGroup(group));
 
-    row.append(title, button);
+    button.addEventListener("click", async () => {
+      try {
+        await openGroup(group);
+      } catch (error) {
+        showMessage(error.message, true);
+      }
+    });
+
+    row.append(title, details, button);
     list.appendChild(row);
   });
 }
@@ -158,29 +220,53 @@ async function claimGroup() {
   const code = $("pairCode").value.trim();
 
   if (!/^\d{8}$/.test(code)) {
-    throw new Error("کد اتصال باید ۸ رقم باشد");
+    throw new Error("کد اتصال باید ۸ رقم باشد.");
   }
 
-  await api("/account/claim-group", {
+  const data = await api("/account/claim-group", {
     method: "POST",
     body: JSON.stringify({ code })
   });
 
+  if (data.groupToken && data.group?.id) {
+    localStorage.setItem(
+      GROUP_TOKEN_PREFIX + data.group.id,
+      data.groupToken
+    );
+  }
+
   $("pairCode").value = "";
+
   await loadGroups();
-  showMessage("درخواست اتصال ثبت شد");
+  showMessage("گروه با موفقیت به حساب اضافه شد.");
 }
 
-function openGroup(group) {
-  currentGroup = group;
+// -------------------------
+// تنظیمات گروه
+// -------------------------
 
-  $("editGroupTitle").value = group.title || "";
-  $("editGroupLink").value = group.groupLink || "";
-  $("editChannelLink").value = group.channelLink || "";
-  $("editChannelId").value = group.channelId || "";
+async function openGroup(group) {
+  const data = await api(
+    "/panel/group?groupId=" + encodeURIComponent(group.id),
+    {
+      headers: {
+        "X-Group-Token": groupToken(group.id)
+      }
+    }
+  );
 
-  $("forceSubscription").checked = Boolean(group.forceSubscription);
-  $("groupEnabled").checked = group.enabled !== false;
+  currentGroup = data.group;
+
+  $("editGroupTitle").value = currentGroup.title || "";
+  $("editGroupLink").value = currentGroup.groupLink || "";
+  $("editChannelLink").value = currentGroup.channelLink || "";
+  $("editChannelId").value = currentGroup.channelId || "";
+
+  $("forceSubscription").checked =
+    Boolean(currentGroup.forceSubscription);
+
+  $("groupEnabled").checked =
+    currentGroup.enabled !== false;
 
   setVisible("accountPanel", false);
   setVisible("pairPanel", false);
@@ -188,9 +274,12 @@ function openGroup(group) {
 }
 
 async function saveGroup() {
-  if (!currentGroup) throw new Error("گروهی انتخاب نشده است");
+  if (!currentGroup) {
+    throw new Error("ابتدا یک گروه انتخاب کنید.");
+  }
 
   const payload = {
+    groupId: currentGroup.id,
     title: $("editGroupTitle").value.trim(),
     groupLink: $("editGroupLink").value.trim(),
     channelLink: $("editChannelLink").value.trim(),
@@ -199,84 +288,122 @@ async function saveGroup() {
     enabled: $("groupEnabled").checked
   };
 
-  const id = currentGroup.id || currentGroup.chatId;
-
   await api("/panel/group", {
-    method: "PUT",
+    method: "PATCH",
     headers: {
-      "X-Group-ID": String(id || "")
+      "X-Group-Token": groupToken(currentGroup.id)
     },
     body: JSON.stringify(payload)
   });
 
-  showMessage("تنظیمات ارسال شد");
+  showMessage("تنظیمات گروه ذخیره شد.");
   await loadGroups();
 }
 
+// -------------------------
+// پنل مالک
+// -------------------------
+
 async function loadOwner() {
   const data = await api("/owner/overview");
+  const stats = data.stats || {};
 
-  if ($("userCount")) $("userCount").textContent = data.userCount ?? 0;
-  if ($("groupCount")) $("groupCount").textContent = data.groupCount ?? 0;
-  if ($("sessionCount")) $("sessionCount").textContent = data.sessionCount ?? 0;
+  if ($("userCount")) {
+    $("userCount").textContent = stats.users ?? 0;
+  }
 
-  const users = data.users || [];
+  if ($("groupCount")) {
+    $("groupCount").textContent = stats.groups ?? 0;
+  }
+
+  if ($("sessionCount")) {
+    $("sessionCount").textContent = stats.activeSessions ?? 0;
+  }
+
   const list = $("userList");
-
   if (!list) return;
 
   list.replaceChildren();
 
-  users.forEach(user => {
+  (data.users || []).forEach(user => {
     const row = document.createElement("div");
     row.className = "group-row";
 
     const name = document.createElement("strong");
-    name.textContent = user.username || user.id || "کاربر";
+    name.textContent = user.username || "کاربر";
 
-    const state = document.createElement("span");
-    state.textContent = user.disabled ? " مسدود" : " فعال";
+    const state = document.createElement("p");
+    state.textContent = user.active ? "وضعیت: فعال" : "وضعیت: مسدود";
 
     row.append(name, state);
 
-    const button = document.createElement("button");
-    button.textContent = user.disabled ? "فعال‌سازی" : "مسدودسازی";
+    if (user.role !== "owner") {
+      const button = document.createElement("button");
 
-    button.addEventListener("click", async () => {
-      const action = user.disabled ? "enable" : "disable";
+      button.textContent = user.active
+        ? "مسدودسازی کاربر"
+        : "فعال‌سازی کاربر";
 
-      await api(`/owner/users/${encodeURIComponent(user.id)}/${action}`, {
-        method: "POST"
+      button.addEventListener("click", async () => {
+        try {
+          const action = user.active ? "disable" : "enable";
+
+          await api(
+            `/owner/users/${encodeURIComponent(user.id)}/${action}`,
+            { method: "POST" }
+          );
+
+          await loadOwner();
+          showMessage("وضعیت کاربر تغییر کرد.");
+        } catch (error) {
+          showMessage(error.message, true);
+        }
       });
 
-      await loadOwner();
-      showMessage("وضعیت کاربر تغییر کرد");
-    });
+      row.appendChild(button);
+    }
 
-    row.appendChild(button);
     list.appendChild(row);
   });
 }
 
+// -------------------------
+// کنترل ربات
+// -------------------------
+
 async function ownerControl(action) {
-  await api("/owner/control", {
-    method: "POST",
-    body: JSON.stringify({ action })
-  });
+  const endpoint = action === "start"
+    ? "/owner/control/start"
+    : "/owner/control/stop";
+
+  await api(endpoint, { method: "POST" });
 
   await loadStatus();
-  showMessage("درخواست کنترل ارسال شد");
+
+  showMessage(
+    action === "start"
+      ? "درخواست روشن کردن ربات ارسال شد."
+      : "درخواست خاموش کردن ربات ارسال شد."
+  );
 }
+
+// -------------------------
+// وضعیت سرور
+// -------------------------
 
 async function loadStatus() {
   const data = await api("/status");
 
   if ($("botStatus")) {
-    $("botStatus").textContent = data.botEnabled ? "ربات روشن است" : "ربات خاموش است";
+    $("botStatus").textContent = data.botEnabled
+      ? "ربات روشن است"
+      : "ربات خاموش است";
   }
 
   if ($("serverStatus")) {
-    $("serverStatus").textContent = data.ok ? "سرور فعال است" : "سرور غیرفعال است";
+    $("serverStatus").textContent = data.databaseReady
+      ? "سرور و پایگاه داده آماده هستند"
+      : "پایگاه داده آماده نیست";
   }
 
   if ($("pollingStatus")) {
@@ -287,7 +414,8 @@ async function loadStatus() {
 
   if ($("lastUpdate")) {
     $("lastUpdate").textContent = data.lastUpdateAt
-      ? "آخرین پیام: " + new Date(data.lastUpdateAt).toLocaleString("fa-IR")
+      ? "آخرین پیام: " +
+        new Date(data.lastUpdateAt).toLocaleString("fa-IR")
       : "آخرین پیام: هنوز ثبت نشده";
   }
 }
@@ -295,14 +423,21 @@ async function loadStatus() {
 function startStatusRefresh() {
   if (statusTimer) clearInterval(statusTimer);
 
-  loadStatus().catch(() => {});
+  loadStatus().catch(error => {
+    showMessage(error.message, true);
+  });
 
   statusTimer = setInterval(() => {
     loadStatus().catch(() => {});
   }, 15000);
 }
 
+// -------------------------
+// اتصال دکمه‌ها
+// -------------------------
+
 function bindEvents() {
+
   $("loginForm")?.addEventListener("submit", async event => {
     event.preventDefault();
 
@@ -357,7 +492,7 @@ function bindEvents() {
   $("refreshGroupsBtn")?.addEventListener("click", async () => {
     try {
       await loadGroups();
-      showMessage("فهرست گروه‌ها بروزرسانی شد");
+      showMessage("فهرست گروه‌ها بروزرسانی شد.");
     } catch (error) {
       showMessage(error.message, true);
     }
@@ -367,7 +502,7 @@ function bindEvents() {
     try {
       await loadOwner();
       await loadStatus();
-      showMessage("اطلاعات مدیریت بروزرسانی شد");
+      showMessage("اطلاعات مدیریت بروزرسانی شد.");
     } catch (error) {
       showMessage(error.message, true);
     }
@@ -390,6 +525,10 @@ function bindEvents() {
   });
 }
 
+// -------------------------
+// شروع برنامه
+// -------------------------
+
 async function init() {
   bindEvents();
 
@@ -403,8 +542,9 @@ async function init() {
   } catch (error) {
     token = "";
     localStorage.removeItem(TOKEN_KEY);
+
     showLogin();
-    showMessage("نشست معتبر نیست؛ دوباره وارد شوید", true);
+    showMessage(error.message, true);
   }
 }
 
