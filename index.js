@@ -1,44 +1,45 @@
+"use strict";
 
 const express = require("express");
 const crypto = require("crypto");
+const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 const TOKEN = process.env.RUBIKA_TOKEN;
 const CONTROL_SECRET = process.env.CONTROL_SECRET;
-const JSONBIN_BIN_ID = process.env.JSONBIN_BIN_ID;
-const JSONBIN_ACCESS_KEY = process.env.JSONBIN_ACCESS_KEY;
+const BIN_ID = process.env.JSONBIN_BIN_ID;
+const BIN_KEY = process.env.JSONBIN_ACCESS_KEY;
+const OWNER_USERNAME = (process.env.OWNER_USERNAME || "").toLowerCase();
 
-const API = "https://botapi.rubika.ir/v3";
-const JSONBIN_API = "https://api.jsonbin.io/v3";
+const RUBIKA_API = "https://botapi.rubika.ir/v3";
+const JSONBIN_API = "https://api.jsonbin.io/v3/b";
 
 app.disable("x-powered-by");
-app.set("trust proxy", 1);
 app.use(express.json({ limit: "100kb" }));
 
-// --------------------
-// CORS
-// --------------------
-
-const ALLOWED_ORIGINS = [
-  "https://appassets.androidplatform.net",
-  "null"
-];
-
+// پنل در همان دامنه سرور ارائه می‌شود.
+// برای WebView اندروید نیز origin برنامه مجاز است.
 app.use((req, res, next) => {
   const origin = req.headers.origin;
+  const allowed = [
+    "https://appassets.androidplatform.net",
+    "null"
+  ];
 
-  if (origin && ALLOWED_ORIGINS.includes(origin)) {
-    res.setHeader("Access-Control-Allow-Origin", origin);
+  if (!origin || allowed.includes(origin)) {
+    if (origin) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+    }
     res.setHeader("Vary", "Origin");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, X-Control-Secret"
+      "Content-Type, Authorization, X-Group-Token, X-Control-Secret"
     );
     res.setHeader(
       "Access-Control-Allow-Methods",
-      "GET, POST, OPTIONS"
+      "GET, POST, PATCH, DELETE, OPTIONS"
     );
   }
 
@@ -49,912 +50,1084 @@ app.use((req, res, next) => {
   next();
 });
 
-// --------------------
-// RUBIKA API
-// --------------------
+app.use("/panel", express.static(path.join(__dirname, "panel")));
 
-async function rubika(method, data = {}) {
-  if (!TOKEN) {
-    throw new Error("RUBIKA_TOKEN is missing");
+// -------------------------
+// ابزارهای عمومی
+// -------------------------
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function randomToken(bytes = 32) {
+  return crypto.randomBytes(bytes).toString("hex");
+}
+
+function hash(value) {
+  return crypto.createHash("sha256").update(String(value)).digest("hex");
+}
+
+function safeEqual(a, b) {
+  if (!a || !b) return false;
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function cleanUsername(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, "")
+    .slice(0, 30);
+}
+
+function validPassword(value) {
+  return typeof value === "string" && value.length >= 10 && value.length <= 128;
+}
+
+function publicUser(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    createdAt: user.createdAt,
+    active: user.active
+  };
+}
+
+function emptyDatabase() {
+  return {
+    users: [],
+    sessions: [],
+    groups: [],
+    pairings: [],
+    audit: [],
+    settings: {
+      botEnabled: true,
+      pollingEnabled: true
+    }
+  };
+}
+
+// -------------------------
+// ذخیره‌سازی JSONBin
+// -------------------------
+
+let database = emptyDatabase();
+let databaseReady = false;
+let writeQueue = Promise.resolve();
+
+async function loadDatabase() {
+  if (!BIN_ID || !BIN_KEY) {
+    throw new Error("JSONBIN_BIN_ID یا JSONBIN_ACCESS_KEY تنظیم نشده است.");
   }
 
-  const response = await fetch(`${API}/${TOKEN}/${method}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(data),
-    signal: AbortSignal.timeout(20000)
+  const response = await fetch(
+    `${JSONBIN_API}/${BIN_ID}/latest`,
+    {
+      headers: {
+        "X-Access-Key": BIN_KEY
+      }
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error("خطا در خواندن JSONBin: " + response.status);
+  }
+
+  const result = await response.json();
+  database = {
+    ...emptyDatabase(),
+    ...(result.record || {})
+  };
+
+  databaseReady = true;
+}
+
+function saveDatabase() {
+  writeQueue = writeQueue.then(async () => {
+    const response = await fetch(
+      `${JSONBIN_API}/${BIN_ID}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Access-Key": BIN_KEY
+        },
+        body: JSON.stringify(database)
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error("خطا در ذخیره JSONBin: " + response.status);
+    }
   });
 
-  const rawText = await response.text();
-  let result;
-
-  try {
-    result = rawText ? JSON.parse(rawText) : {};
-  } catch {
-    throw new Error(`Rubika returned invalid JSON for ${method}`);
-  }
-
-  if (!response.ok || result.status !== "OK") {
-    throw new Error(
-      `Rubika API error (${method}): ${JSON.stringify(result)}`
-    );
-  }
-
-  return result.data || {};
+  return writeQueue;
 }
 
-// --------------------
-// SECURITY
-// --------------------
-
-function hashPairCode(code) {
-  return crypto
-    .createHash("sha256")
-    .update(String(code))
-    .digest("hex");
-}
-
-function isRubikaLink(value) {
-  try {
-    const url = new URL(value);
-
-    return (
-      url.protocol === "https:" &&
-      (
-        url.hostname === "rubika.ir" ||
-        url.hostname === "www.rubika.ir"
-      ) &&
-      url.pathname.length > 1
-    );
-  } catch {
-    return false;
-  }
-}
-
-function authorized(req) {
-  if (!CONTROL_SECRET) return false;
-
-  const supplied = req.get("X-Control-Secret");
-  if (!supplied) return false;
-
-  const a = Buffer.from(CONTROL_SECRET);
-  const b = Buffer.from(supplied);
-
-  return (
-    a.length === b.length &&
-    crypto.timingSafeEqual(a, b)
-  );
-}
-
-function requireControlSecret(req, res, next) {
-  if (!CONTROL_SECRET) {
+function requireDatabase(req, res, next) {
+  if (!databaseReady) {
     return res.status(503).json({
-      status: "error",
-      message: "CONTROL_SECRET missing"
+      ok: false,
+      message: "پایگاه داده هنوز آماده نیست."
     });
   }
-
-  if (!authorized(req)) {
-    return res.status(401).json({
-      status: "error",
-      message: "رمز مدیریت نادرست است."
-    });
-  }
-
   next();
 }
 
-// --------------------
-// BOT STATUS
-// --------------------
+app.use(requireDatabase);
 
-let offsetId = null;
-let pollingEnabled = false;
-let pollingLoopRunning = false;
-let lastPollingError = null;
-let lastUpdateAt = null;
-let pollingPhase = "stopped";
+// -------------------------
+// محدودیت تلاش ورود
+// -------------------------
 
-// جلوگیری از پردازش دوباره پیام در همین اجرای سرور
-const processedMessages = new Set();
-const MAX_PROCESSED_MESSAGES = 5000;
+const attempts = new Map();
 
-const sleep = ms =>
-  new Promise(resolve => setTimeout(resolve, ms));
+function rateLimit(key, max = 8, windowMs = 10 * 60 * 1000) {
+  const now = Date.now();
+  const old = attempts.get(key);
 
-function getUpdateKey(update) {
-  const msg = update && update.new_message;
-  if (!msg) return null;
-
-  const chatId = update.chat_id || msg.chat_id || "";
-  const messageId = msg.message_id || "";
-
-  if (!chatId || !messageId) return null;
-
-  return `${chatId}:${messageId}`;
-}
-
-function wasProcessed(update) {
-  const key = getUpdateKey(update);
-  return key ? processedMessages.has(key) : false;
-}
-
-function markProcessed(update) {
-  const key = getUpdateKey(update);
-  if (!key) return;
-
-  processedMessages.add(key);
-
-  if (processedMessages.size > MAX_PROCESSED_MESSAGES) {
-    const oldest = processedMessages.values().next().value;
-    processedMessages.delete(oldest);
-  }
-}
-
-// --------------------
-// JSONBIN DATABASE
-// --------------------
-
-function checkJsonBinConfig() {
-  if (!JSONBIN_BIN_ID || !JSONBIN_ACCESS_KEY) {
-    throw new Error("JSONBin configuration is missing");
-  }
-}
-
-async function jsonBinRequest(url, options = {}) {
-  const response = await fetch(url, {
-    ...options,
-    signal: AbortSignal.timeout(15000)
-  });
-
-  const rawText = await response.text();
-  let data;
-
-  try {
-    data = rawText ? JSON.parse(rawText) : {};
-  } catch {
-    data = { message: rawText };
+  if (!old || now - old.start > windowMs) {
+    attempts.set(key, { start: now, count: 1 });
+    return true;
   }
 
-  if (!response.ok) {
-    throw new Error(
-      `JSONBin HTTP ${response.status}: ${
-        data.message || data.error || response.statusText
-      }`
+  old.count++;
+  return old.count <= max;
+}
+
+// -------------------------
+// رمز عبور
+// -------------------------
+
+function passwordHash(password, salt) {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(
+      password,
+      salt,
+      210000,
+      64,
+      "sha512",
+      (error, derived) => {
+        if (error) return reject(error);
+        resolve(derived.toString("hex"));
+      }
     );
-  }
-
-  return data;
-}
-
-async function loadGroupSettings() {
-  checkJsonBinConfig();
-
-  const url = `${JSONBIN_API}/b/${JSONBIN_BIN_ID}/latest`;
-
-  const data = await jsonBinRequest(url, {
-    method: "GET",
-    headers: {
-      "X-Access-Key": JSONBIN_ACCESS_KEY
-    }
-  });
-
-  const groups = data.record?.groups || {};
-
-  if (
-    typeof groups !== "object" ||
-    groups === null ||
-    Array.isArray(groups)
-  ) {
-    throw new Error("Invalid groups database");
-  }
-
-  return groups;
-}
-
-async function saveGroupSettings(groups) {
-  checkJsonBinConfig();
-
-  const url = `${JSONBIN_API}/b/${JSONBIN_BIN_ID}`;
-
-  return jsonBinRequest(url, {
-    method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Access-Key": JSONBIN_ACCESS_KEY
-    },
-    body: JSON.stringify({
-      bot: "VODKA BOT",
-      server: "online",
-      groups
-    })
   });
 }
 
-// --------------------
-// GROUP PAIRING ATTEMPT LIMIT
-// --------------------
+// -------------------------
+// نشست‌های کاربری
+// -------------------------
 
-const pairAttempts = new Map();
+async function createSession(user, res) {
+  const token = randomToken(32);
 
-function registerFailedAttempt(ip) {
-  const now = Date.now();
-  let attempt = pairAttempts.get(ip);
+  database.sessions = database.sessions.filter(
+    s => s.userId !== user.id || s.expiresAt > Date.now()
+  );
 
-  if (!attempt || attempt.expires <= now) {
-    attempt = {
-      count: 0,
-      expires: now + 10 * 60 * 1000
-    };
-  }
-
-  attempt.count++;
-  pairAttempts.set(ip, attempt);
-
-  return attempt;
-}
-
-// --------------------
-// MESSAGE HANDLER
-// --------------------
-
-async function handleMessage(update) {
-  const msg = update && update.new_message;
-  if (!msg) return;
-
-  const chatId = update.chat_id || msg.chat_id;
-  const messageText = String(msg.text || "").trim();
-
-  lastUpdateAt = new Date().toISOString();
-
-  console.log("New message received", {
-    chat_id: chatId,
-    message_id: msg.message_id,
-    sender_id: msg.sender_id
+  database.sessions.push({
+    id: randomToken(12),
+    userId: user.id,
+    tokenHash: hash(token),
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000
   });
 
-  if (!chatId || !msg.message_id || !msg.sender_id) {
-    return;
-  }
+  await saveDatabase();
 
-  // --------------------
-  // GROUP SETUP
-  // --------------------
-
-  if (messageText === "/setup") {
-    try {
-      const result = await rubika("getChatMember", {
-        chat_id: chatId,
-        user_id: msg.sender_id
-      });
-
-      const member = result.chat_member;
-
-      if (
-        !member ||
-        member.user_id !== msg.sender_id ||
-        !["Creator", "Admin"].includes(member.status)
-      ) {
-        await rubika("sendMessage", {
-          chat_id: chatId,
-          text: "⛔ فقط سازنده یا مدیر گروه اجازه ثبت ربات را دارد.",
-          reply_to_message_id: msg.message_id
-        });
-
-        return;
-      }
-
-      const groups = await loadGroupSettings();
-      const existing = groups[chatId] || {};
-
-      const pairCode = crypto
-        .randomInt(10000000, 100000000)
-        .toString();
-
-      const now = new Date().toISOString();
-
-      groups[chatId] = {
-        ...existing,
-        group_id: chatId,
-        setup_by: msg.sender_id,
-        setup_by_role: member.status,
-        registered_at: existing.registered_at || now,
-        updated_at: now,
-        status: "registered",
-        pair_code_hash: hashPairCode(pairCode),
-        pair_code_expires: Date.now() + 10 * 60 * 1000,
-        pending_group_link: null,
-        pending_channel_link: null,
-        pending_settings_expires: null
-      };
-
-      await saveGroupSettings(groups);
-
-      await rubika("sendMessage", {
-        chat_id: chatId,
-        text:
-          "👑 VODKA BOT\n\n" +
-          "گروه با موفقیت ثبت شد.\n\n" +
-          "کد اتصال پنل:\n" +
-          pairCode +
-          "\n\nاعتبار کد: ۱۰ دقیقه\n" +
-          "کد را فقط در پنل رسمی خود وارد کنید.\n\n" +
-          "پس از ثبت لینک‌ها در پنل، برای تأیید نهایی دستور زیر را بفرستید:\n" +
-          "/confirmsettings",
-        reply_to_message_id: msg.message_id
-      });
-
-      console.log("Group setup completed", {
-        chat_id: chatId,
-        role: member.status
-      });
-    } catch (error) {
-      console.error("Group setup error:", error.message);
-
-      try {
-        await rubika("sendMessage", {
-          chat_id: chatId,
-          text: "⚠️ ثبت گروه ناموفق بود. لطفاً بعداً دوباره تلاش کنید.",
-          reply_to_message_id: msg.message_id
-        });
-      } catch (replyError) {
-        console.error("Setup reply error:", replyError.message);
-      }
-    }
-
-    return;
-  }
-
-  // --------------------
-  // CONFIRM GROUP SETTINGS
-  // --------------------
-
-  if (messageText === "/confirmsettings") {
-    try {
-      const groups = await loadGroupSettings();
-      const group = groups[chatId];
-
-      if (
-        !group ||
-        !group.pending_group_link ||
-        !group.pending_channel_link
-      ) {
-        await rubika("sendMessage", {
-          chat_id: chatId,
-          text: "⚠️ تنظیمات در انتظار تأیید پیدا نشد.",
-          reply_to_message_id: msg.message_id
-        });
-
-        return;
-      }
-
-      if (Number(group.pending_settings_expires) <= Date.now()) {
-        await rubika("sendMessage", {
-          chat_id: chatId,
-          text: "⌛ مهلت تأیید تنظیمات تمام شده است. دوباره /setup را اجرا کنید.",
-          reply_to_message_id: msg.message_id
-        });
-
-        return;
-      }
-
-      const result = await rubika("getChatMember", {
-        chat_id: chatId,
-        user_id: msg.sender_id
-      });
-
-      const member = result.chat_member;
-
-      if (
-        !member ||
-        member.user_id !== msg.sender_id ||
-        !["Creator", "Admin"].includes(member.status) ||
-        msg.sender_id !== group.setup_by
-      ) {
-        await rubika("sendMessage", {
-          chat_id: chatId,
-          text: "⛔ فقط همان مدیر ثبت‌کننده گروه می‌تواند تنظیمات را تأیید کند.",
-          reply_to_message_id: msg.message_id
-        });
-
-        return;
-      }
-
-      groups[chatId] = {
-        ...group,
-        group_link: group.pending_group_link,
-        channel_link: group.pending_channel_link,
-        channel_id: null,
-        force_subscription: false,
-        pending_group_link: null,
-        pending_channel_link: null,
-        pending_settings_expires: null,
-        status: "registered",
-        updated_at: new Date().toISOString()
-      };
-
-      await saveGroupSettings(groups);
-
-      await rubika("sendMessage", {
-        chat_id: chatId,
-        text:
-          "👑 تنظیمات گروه با موفقیت تأیید و ذخیره شد.\n\n" +
-          "وضعیت عضویت اجباری: غیرفعال\n" +
-          "برای فعال‌سازی، ابتدا باید دسترسی‌های ربات بررسی شوند.",
-        reply_to_message_id: msg.message_id
-      });
-
-      console.log("Group settings confirmed", {
-        chat_id: chatId,
-        manager_id: msg.sender_id
-      });
-    } catch (error) {
-      console.error("Settings confirmation error:", error.message);
-
-      await rubika("sendMessage", {
-        chat_id: chatId,
-        text: "⚠️ تأیید تنظیمات ناموفق بود.",
-        reply_to_message_id: msg.message_id
-      }).catch(() => {});
-    }
-
-    return;
-  }
-
-  // --------------------
-  // NORMAL BOT REPLY
-  // --------------------
-
-  if (messageText === "بات" || messageText === "/start") {
-    try {
-      await rubika("sendMessage", {
-        chat_id: chatId,
-        text:
-          "سلام! 👑\n" +
-          "VODKA BOT فعاله و آماده خدمته.",
-        reply_to_message_id: msg.message_id
-      });
-
-      console.log("Reply sent successfully");
-    } catch (error) {
-      console.error("Reply error:", error.message);
-    }
-  }
+  return {
+    token,
+    user: publicUser(user)
+  };
 }
 
-// --------------------
-// GROUP SETTINGS API
-// --------------------
+function authenticate(req, res, next) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ")
+    ? header.slice(7)
+    : "";
 
-app.post("/group-settings", async (req, res) => {
-  const ip = req.ip || "unknown";
-  const now = Date.now();
+  if (!token) {
+    return res.status(401).json({
+      ok: false,
+      message: "ابتدا وارد حساب شوید."
+    });
+  }
 
+  const session = database.sessions.find(
+    s => safeEqual(s.tokenHash, hash(token)) &&
+      s.expiresAt > Date.now()
+  );
+
+  if (!session) {
+    return res.status(401).json({
+      ok: false,
+      message: "نشست نامعتبر یا منقضی شده است."
+    });
+  }
+
+  const user = database.users.find(
+    u => u.id === session.userId && u.active
+  );
+
+  if (!user) {
+    return res.status(403).json({
+      ok: false,
+      message: "این حساب فعال نیست."
+    });
+  }
+
+  req.user = user;
+  req.session = session;
+  next();
+}
+
+function ownerOnly(req, res, next) {
+  if (req.user.role !== "owner") {
+    return res.status(403).json({
+      ok: false,
+      message: "دسترسی مالک لازم است."
+    });
+  }
+  next();
+}
+
+function audit(action, userId, details = {}) {
+  database.audit.unshift({
+    id: randomToken(8),
+    action,
+    userId: userId || null,
+    details,
+    at: Date.now()
+  });
+
+  database.audit = database.audit.slice(0, 500);
+}
+
+// -------------------------
+// ثبت‌نام و ورود
+// -------------------------
+
+app.post("/auth/register", async (req, res) => {
   try {
-    let attempt = pairAttempts.get(ip);
+    const username = cleanUsername(req.body.username);
+    const password = req.body.password;
 
-    if (attempt && attempt.expires <= now) {
-      pairAttempts.delete(ip);
-      attempt = null;
-    }
-
-    if (attempt && attempt.count >= 5) {
-      return res.status(429).json({
-        status: "error",
-        message: "تعداد تلاش بیش از حد مجاز است. ۱۰ دقیقه بعد تلاش کنید."
+    if (username.length < 3 || !validPassword(password)) {
+      return res.status(400).json({
+        ok: false,
+        message: "نام کاربری حداقل ۳ حرف و رمز عبور حداقل ۱۰ کاراکتر باشد."
       });
     }
 
-    const code = String(req.body?.code || "").trim();
-    const groupLink = String(req.body?.group_link || "").trim();
-    const channelLink = String(req.body?.channel_link || "").trim();
+    if (!rateLimit("register:" + (req.ip || "unknown"), 5)) {
+      return res.status(429).json({
+        ok: false,
+        message: "تعداد درخواست‌ها زیاد است."
+      });
+    }
+
+    if (database.users.some(u => u.username === username)) {
+      return res.status(409).json({
+        ok: false,
+        message: "این نام کاربری قبلاً ثبت شده است."
+      });
+    }
+
+    const salt = randomToken(16);
+    const passHash = await passwordHash(password, salt);
+
+    const isOwner =
+      OWNER_USERNAME && username === OWNER_USERNAME;
+
+    const user = {
+      id: randomToken(12),
+      username,
+      salt,
+      passwordHash: passHash,
+      role: isOwner ? "owner" : "user",
+      active: true,
+      createdAt: Date.now()
+    };
+
+    database.users.push(user);
+    audit("register", user.id);
+    const result = await createSession(user);
+
+    res.status(201).json({
+      ok: true,
+      ...result
+    });
+  } catch (error) {
+    console.error("Register:", error.message);
+    res.status(500).json({
+      ok: false,
+      message: "خطا در ثبت‌نام."
+    });
+  }
+});
+
+app.post("/auth/login", async (req, res) => {
+  try {
+    const username = cleanUsername(req.body.username);
+    const password = req.body.password || "";
+    const key = "login:" + (req.ip || "unknown");
+
+    if (!rateLimit(key, 10)) {
+      return res.status(429).json({
+        ok: false,
+        message: "تلاش‌های ورود بیش از حد مجاز است."
+      });
+    }
+
+    const user = database.users.find(
+      u => u.username === username
+    );
+
+    if (!user || !user.active) {
+      return res.status(401).json({
+        ok: false,
+        message: "نام کاربری یا رمز عبور اشتباه است."
+      });
+    }
+
+    const check = await passwordHash(password, user.salt);
+
+    if (!safeEqual(check, user.passwordHash)) {
+      return res.status(401).json({
+        ok: false,
+        message: "نام کاربری یا رمز عبور اشتباه است."
+      });
+    }
+
+    const result = await createSession(user);
+    audit("login", user.id);
+
+    res.json({
+      ok: true,
+      ...result
+    });
+  } catch (error) {
+    console.error("Login:", error.message);
+    res.status(500).json({
+      ok: false,
+      message: "خطا در ورود."
+    });
+  }
+});
+
+app.get("/auth/me", authenticate, (req, res) => {
+  res.json({
+    ok: true,
+    user: publicUser(req.user)
+  });
+});
+
+app.post("/auth/logout", authenticate, async (req, res) => {
+  database.sessions = database.sessions.filter(
+    s => s.id !== req.session.id
+  );
+
+  await saveDatabase();
+
+  res.json({
+    ok: true,
+    message: "از حساب خارج شدید."
+  });
+});
+
+// -------------------------
+// نشست‌های حساب
+// -------------------------
+
+app.get("/account/sessions", authenticate, (req, res) => {
+  const sessions = database.sessions
+    .filter(s => s.userId === req.user.id)
+    .map(s => ({
+      id: s.id,
+      createdAt: s.createdAt,
+      expiresAt: s.expiresAt,
+      current: s.id === req.session.id
+    }));
+
+  res.json({ ok: true, sessions });
+});
+
+app.post("/account/sessions/revoke-others", authenticate, async (req, res) => {
+  database.sessions = database.sessions.filter(
+    s => s.userId !== req.user.id || s.id === req.session.id
+  );
+
+  await saveDatabase();
+
+  res.json({
+    ok: true,
+    message: "نشست‌های دیگر لغو شدند."
+  });
+});
+
+// -------------------------
+// گروه‌ها و کد اتصال
+// -------------------------
+
+function userGroups(userId) {
+  return database.groups.filter(
+    g => g.members.some(m => m.userId === userId)
+  );
+}
+
+function findGroupAccess(user, groupId, groupToken) {
+  const group = database.groups.find(g => g.id === groupId);
+  if (!group) return null;
+
+  if (user.role === "owner") return group;
+
+  const member = group.members.find(
+    m => m.userId === user.id
+  );
+
+  if (!member) return null;
+
+  if (groupToken && member.tokenHash &&
+      safeEqual(member.tokenHash, hash(groupToken))) {
+    return group;
+  }
+
+  if (!groupToken) return group;
+  return null;
+}
+
+app.get("/account/groups", authenticate, (req, res) => {
+  const groups = userGroups(req.user.id).map(g => ({
+    id: g.id,
+    title: g.title,
+    groupId: g.groupId,
+    groupLink: g.groupLink || "",
+    channelLink: g.channelLink || "",
+    forceSubscription: !!g.forceSubscription,
+    enabled: g.enabled !== false,
+    role: g.members.find(m => m.userId === req.user.id)?.role || "member"
+  }));
+
+  res.json({ ok: true, groups });
+});
+
+app.post("/account/claim-group", authenticate, async (req, res) => {
+  try {
+    const code = String(req.body.code || "").trim();
 
     if (!/^\d{8}$/.test(code)) {
-      registerFailedAttempt(ip);
-
       return res.status(400).json({
-        status: "error",
+        ok: false,
         message: "کد اتصال باید ۸ رقم باشد."
       });
     }
 
-    if (
-      !isRubikaLink(groupLink) ||
-      !isRubikaLink(channelLink)
-    ) {
-      return res.status(400).json({
-        status: "error",
-        message: "لینک گروه یا کانال روبیکا معتبر نیست."
-      });
-    }
-
-    const groups = await loadGroupSettings();
-    const codeHash = hashPairCode(code);
-
-    const groupId = Object.keys(groups).find(id => {
-      const group = groups[id] || {};
-
-      return (
-        group.pair_code_hash === codeHash &&
-        Number(group.pair_code_expires) > now
-      );
-    });
-
-    if (!groupId) {
-      registerFailedAttempt(ip);
-
-      return res.status(401).json({
-        status: "error",
-        message: "کد اتصال نامعتبر یا منقضی شده است."
-      });
-    }
-
-    const group = groups[groupId];
-
-    groups[groupId] = {
-      ...group,
-      pending_group_link: groupLink,
-      pending_channel_link: channelLink,
-      pending_settings_expires: now + 10 * 60 * 1000,
-      pair_code_hash: null,
-      pair_code_expires: null,
-      updated_at: new Date().toISOString()
-    };
-
-    await saveGroupSettings(groups);
-    pairAttempts.delete(ip);
-
-    return res.json({
-      status: "success",
-      message:
-        "لینک‌ها ثبت موقت شدند. برای تأیید نهایی، مدیر ثبت‌کننده باید دستور /confirmsettings را در گروه بفرستد."
-    });
-  } catch (error) {
-    console.error("Group settings error:", error.message);
-
-    return res.status(500).json({
-      status: "error",
-      message: "ذخیره تنظیمات ناموفق بود."
-    });
-  }
-});
-
-// --------------------
-// POLLING SAFETY
-// --------------------
-
-// در زمان فعال‌سازی، پیام‌های معوق پردازش نمی‌شوند.
-async function discardPendingUpdates() {
-  pollingPhase = "clearing_pending";
-
-  console.log(
-    "Checking pending updates before processing new messages"
-  );
-
-  const MAX_DRAIN_ROUNDS = 100;
-
-  for (let round = 0; round < MAX_DRAIN_ROUNDS; round++) {
-    if (!pollingEnabled) {
-      throw new Error(
-        "Polling stopped during pending-update check"
-      );
-    }
-
-    const payload = { limit: 10 };
-
-    if (offsetId) {
-      payload.offset_id = offsetId;
-    }
-
-    const result = await rubika("getUpdates", payload);
-
-    const updates = Array.isArray(result.updates)
-      ? result.updates
-      : [];
-
-    if (result.next_offset_id) {
-      offsetId = result.next_offset_id;
-    } else if (updates.length > 0) {
-      throw new Error(
-        "Rubika did not return next_offset_id; refusing to process pending messages"
-      );
-    }
-
-    if (updates.length === 0) {
-      console.log("Pending-update check completed");
-      return;
-    }
-
-    console.log("Skipping pending updates", {
-      batch: round + 1,
-      count: updates.length
-    });
-  }
-
-  throw new Error(
-    "Pending updates did not clear within the safety limit; polling remains stopped"
-  );
-}
-
-// --------------------
-// MAIN POLLING LOOP
-// --------------------
-
-async function runPollingLoop() {
-  if (pollingLoopRunning || !TOKEN) return;
-
-  pollingLoopRunning = true;
-
-  console.log("VODKA BOT polling loop started");
-
-  try {
-    await discardPendingUpdates();
-
-    if (!pollingEnabled) return;
-
-    pollingPhase = "receiving";
-
-    while (pollingEnabled) {
-      try {
-        const payload = { limit: 10 };
-
-        if (offsetId) {
-          payload.offset_id = offsetId;
-        }
-
-        const result = await rubika("getUpdates", payload);
-
-        const updates = Array.isArray(result.updates)
-          ? result.updates
-          : [];
-
-        if (updates.length > 0 && !result.next_offset_id) {
-          throw new Error(
-            "Rubika did not return next_offset_id; refusing to process this batch"
-          );
-        }
-
-        // تا وقتی تمام پیام‌های این بسته بررسی نشده‌اند،
-        // offset جدید ثبت نمی‌شود.
-        let batchCompleted = true;
-
-        for (const update of updates) {
-          if (!pollingEnabled) {
-            batchCompleted = false;
-            break;
-          }
-
-          if (wasProcessed(update)) {
-            continue;
-          }
-
-          // ابتدا پردازش پیام
-          // سپس ثبت آن به‌عنوان پردازش‌شده
-          await handleMessage(update);
-
-          markProcessed(update);
-        }
-
-        // اگر ربات وسط بسته متوقف شده باشد،
-        // offset بسته جلو نمی‌رود.
-        if (!batchCompleted || !pollingEnabled) {
-          break;
-        }
-
-        // فقط بعد از تکمیل پردازش کل بسته
-        // offset جدید ذخیره می‌شود.
-        if (result.next_offset_id) {
-          offsetId = result.next_offset_id;
-        }
-
-        lastPollingError = null;
-
-        if (updates.length === 0) {
-          await sleep(1500);
-        }
-      } catch (error) {
-        lastPollingError = error.message;
-        pollingPhase = "error";
-
-        console.error("Polling error:", error.message);
-
-        await sleep(5000);
-
-        if (
-          error.message.includes("next_offset_id") ||
-          error.message.includes("safety limit")
-        ) {
-          pollingEnabled = false;
-          break;
-        }
-
-        if (pollingEnabled) {
-          pollingPhase = "receiving";
-        }
-      }
-    }
-  } catch (error) {
-    lastPollingError = error.message;
-    pollingPhase = "error";
-
-    console.error(
-      "Polling initialization failed:",
-      error.message
+    const pairing = database.pairings.find(
+      p => safeEqual(p.codeHash, hash(code)) &&
+        p.expiresAt > Date.now() &&
+        !p.used
     );
 
-    pollingEnabled = false;
-  } finally {
-    pollingLoopRunning = false;
-
-    if (!pollingEnabled) {
-      pollingPhase = "stopped";
+    if (!pairing) {
+      return res.status(400).json({
+        ok: false,
+        message: "کد نامعتبر یا منقضی شده است."
+      });
     }
 
-    console.log("VODKA BOT polling loop stopped");
+    let group = database.groups.find(
+      g => g.groupId === pairing.groupId
+    );
+
+    if (!group) {
+      group = {
+        id: randomToken(12),
+        groupId: pairing.groupId,
+        title: pairing.title || "گروه جدید",
+        groupLink: "",
+        channelLink: "",
+        channelId: null,
+        forceSubscription: false,
+        enabled: true,
+        members: [],
+        createdAt: Date.now()
+      };
+      database.groups.push(group);
+    }
+
+    if (!group.members.some(m => m.userId === req.user.id)) {
+      const groupToken = randomToken(24);
+
+      group.members.push({
+        userId: req.user.id,
+        role: "manager",
+        tokenHash: hash(groupToken)
+      });
+
+      pairing.used = true;
+      pairing.claimedBy = req.user.id;
+
+      audit("claim_group", req.user.id, {
+        groupId: group.id
+      });
+
+      await saveDatabase();
+
+      return res.json({
+        ok: true,
+        group: {
+          id: group.id,
+          title: group.title,
+          groupId: group.groupId
+        },
+        groupToken
+      });
+    }
+
+    return res.status(409).json({
+      ok: false,
+      message: "این گروه قبلاً به حساب شما اضافه شده است."
+    });
+  } catch (error) {
+    console.error("Claim group:", error.message);
+    res.status(500).json({
+      ok: false,
+      message: "خطا در اتصال گروه."
+    });
+  }
+});
+
+// -------------------------
+// تنظیمات گروه
+// -------------------------
+
+app.get("/panel/group", authenticate, (req, res) => {
+  const groupId = String(req.query.groupId || "");
+  const groupToken = req.headers["x-group-token"];
+
+  const group = findGroupAccess(
+    req.user,
+    groupId,
+    groupToken
+  );
+
+  if (!group) {
+    return res.status(403).json({
+      ok: false,
+      message: "دسترسی به این گروه ندارید."
+    });
+  }
+
+  res.json({
+    ok: true,
+    group: {
+      id: group.id,
+      title: group.title,
+      groupId: group.groupId,
+      groupLink: group.groupLink || "",
+      channelLink: group.channelLink || "",
+      channelId: group.channelId || "",
+      forceSubscription: !!group.forceSubscription,
+      enabled: group.enabled !== false
+    }
+  });
+});
+
+app.patch("/panel/group", authenticate, async (req, res) => {
+  const groupId = String(req.body.groupId || req.query.groupId || "");
+  const groupToken = req.headers["x-group-token"];
+
+  const group = findGroupAccess(
+    req.user,
+    groupId,
+    groupToken
+  );
+
+  if (!group) {
+    return res.status(403).json({
+      ok: false,
+      message: "دسترسی به این گروه ندارید."
+    });
+  }
+
+  const allowedFields = [
+    "title",
+    "groupLink",
+    "channelLink",
+    "channelId",
+    "forceSubscription",
+    "enabled"
+  ];
+
+  for (const field of allowedFields) {
+    if (Object.prototype.hasOwnProperty.call(req.body, field)) {
+      if (field === "forceSubscription" || field === "enabled") {
+        group[field] = Boolean(req.body[field]);
+      } else {
+        group[field] = String(req.body[field]).slice(0, 500);
+      }
+    }
+  }
+
+  audit("update_group", req.user.id, {
+    groupId: group.id
+  });
+
+  await saveDatabase();
+
+  res.json({
+    ok: true,
+    message: "تنظیمات ذخیره شد."
+  });
+});
+
+// -------------------------
+// مالک اصلی
+// -------------------------
+
+app.get("/owner/overview", authenticate, ownerOnly, (req, res) => {
+  res.json({
+    ok: true,
+    stats: {
+      users: database.users.length,
+      groups: database.groups.length,
+      activeSessions: database.sessions.filter(
+        s => s.expiresAt > Date.now()
+      ).length,
+      botEnabled: database.settings.botEnabled,
+      pollingEnabled: database.settings.pollingEnabled
+    },
+    users: database.users.map(publicUser),
+    groups: database.groups.map(g => ({
+      id: g.id,
+      title: g.title,
+      groupId: g.groupId,
+      members: g.members.length,
+      enabled: g.enabled !== false
+    })),
+    audit: database.audit.slice(0, 50)
+  });
+});
+
+app.post("/owner/grant-group", authenticate, ownerOnly, async (req, res) => {
+  const username = cleanUsername(req.body.username);
+  const groupId = String(req.body.groupId || "");
+
+  const user = database.users.find(
+    u => u.username === username
+  );
+
+  const group = database.groups.find(
+    g => g.id === groupId || g.groupId === groupId
+  );
+
+  if (!user || !group) {
+    return res.status(404).json({
+      ok: false,
+      message: "کاربر یا گروه پیدا نشد."
+    });
+  }
+
+  if (!group.members.some(m => m.userId === user.id)) {
+    group.members.push({
+      userId: user.id,
+      role: "manager",
+      tokenHash: null
+    });
+  }
+
+  audit("owner_grant_group", req.user.id, {
+    username,
+    groupId: group.id
+  });
+
+  await saveDatabase();
+
+  res.json({ ok: true });
+});
+
+app.post("/owner/revoke-group", authenticate, ownerOnly, async (req, res) => {
+  const username = cleanUsername(req.body.username);
+  const groupId = String(req.body.groupId || "");
+
+  const user = database.users.find(
+    u => u.username === username
+  );
+
+  const group = database.groups.find(
+    g => g.id === groupId || g.groupId === groupId
+  );
+
+  if (!user || !group) {
+    return res.status(404).json({
+      ok: false,
+      message: "کاربر یا گروه پیدا نشد."
+    });
+  }
+
+  group.members = group.members.filter(
+    m => m.userId !== user.id
+  );
+
+  audit("owner_revoke_group", req.user.id, {
+    username,
+    groupId: group.id
+  });
+
+  await saveDatabase();
+
+  res.json({ ok: true });
+});
+
+app.post("/owner/users/:id/disable", authenticate, ownerOnly, async (req, res) => {
+  const user = database.users.find(u => u.id === req.params.id);
+
+  if (!user || user.role === "owner") {
+    return res.status(404).json({ ok: false });
+  }
+
+  user.active = false;
+  database.sessions = database.sessions.filter(
+    s => s.userId !== user.id
+  );
+
+  audit("disable_user", req.user.id, { target: user.id });
+  await saveDatabase();
+
+  res.json({ ok: true });
+});
+
+app.post("/owner/users/:id/enable", authenticate, ownerOnly, async (req, res) => {
+  const user = database.users.find(u => u.id === req.params.id);
+
+  if (!user) {
+    return res.status(404).json({ ok: false });
+  }
+
+  user.active = true;
+  await saveDatabase();
+
+  res.json({ ok: true });
+});
+
+// -------------------------
+// کنترل ربات
+// -------------------------
+
+let pollingRunning = false;
+let pollingLoopStarted = false;
+let pollingEnabled = true;
+let lastUpdateAt = null;
+let lastError = null;
+let updateOffset = 0;
+
+app.post("/owner/control/start", authenticate, ownerOnly, async (req, res) => {
+  database.settings.botEnabled = true;
+  database.settings.pollingEnabled = true;
+  pollingEnabled = true;
+
+  await saveDatabase();
+
+  res.json({
+    ok: true,
+    message: "دریافت پیام‌ها فعال شد."
+  });
+});
+
+app.post("/owner/control/stop", authenticate, ownerOnly, async (req, res) => {
+  database.settings.botEnabled = false;
+  database.settings.pollingEnabled = false;
+  pollingEnabled = false;
+
+  await saveDatabase();
+
+  res.json({
+    ok: true,
+    message: "دریافت پیام‌ها متوقف شد."
+  });
+});
+
+// مسیرهای قدیمی فقط با secret سرور قابل استفاده‌اند.
+function controlSecret(req, res, next) {
+  if (!safeEqual(req.headers["x-control-secret"], CONTROL_SECRET)) {
+    return res.status(403).json({ ok: false });
+  }
+  next();
+}
+
+app.post("/control/start", controlSecret, async (req, res) => {
+  pollingEnabled = true;
+  database.settings.botEnabled = true;
+  database.settings.pollingEnabled = true;
+  await saveDatabase();
+  res.json({ ok: true });
+});
+
+app.post("/control/stop", controlSecret, async (req, res) => {
+  pollingEnabled = false;
+  database.settings.botEnabled = false;
+  database.settings.pollingEnabled = false;
+  await saveDatabase();
+  res.json({ ok: true });
+});
+
+// -------------------------
+// ارتباط با روبیکا
+// -------------------------
+
+async function rubika(method, body = {}) {
+  if (!TOKEN) {
+    throw new Error("RUBIKA_TOKEN تنظیم نشده است.");
+  }
+
+  const response = await fetch(
+    `${RUBIKA_API}/${TOKEN}/${method}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000)
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok || data.status === "ERROR") {
+    throw new Error(
+      data.message || data.error || "Rubika API error"
+    );
+  }
+
+  return data.data || data;
+}
+
+async function sendMessage(chatId, text) {
+  return rubika("sendMessage", {
+    chat_id: chatId,
+    text
+  });
+}
+
+// -------------------------
+// پردازش پیام‌های ربات
+// -------------------------
+
+async function handleMessage(message) {
+  if (!message) return;
+
+  const text = String(message.text || "").trim();
+  const chatId = message.chat_id || message.chat?.chat_id;
+  const senderId =
+    message.sender_id ||
+    message.from_id ||
+    message.sender?.user_id;
+
+  if (!chatId || !senderId) return;
+
+  if (text === "/start") {
+    await sendMessage(
+      chatId,
+      "به VODKA BOT خوش آمدید.\nبرای اتصال گروه، دستور /setup را در گروه ارسال کنید."
+    );
+    return;
+  }
+
+  if (text === "/setup") {
+    const code = String(
+      crypto.randomInt(10000000, 100000000)
+    );
+
+    database.pairings = database.pairings.filter(
+      p => p.expiresAt > Date.now() && !p.used
+    );
+
+    database.pairings.push({
+      codeHash: hash(code),
+      groupId: chatId,
+      title: message.chat?.title || "گروه روبیکا",
+      setupBy: senderId,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      used: false
+    });
+
+    await saveDatabase();
+
+    await sendMessage(
+      chatId,
+      "کد اتصال گروه:\n" + code +
+      "\nاین کد ۱۰ دقیقه اعتبار دارد. آن را در پنل وارد کنید."
+    );
+    return;
+  }
+
+  if (text === "/permissions") {
+    await sendMessage(
+      chatId,
+      "برای اتصال گروه از /setup استفاده کنید.\nمدیریت دسترسی‌ها از پنل وب انجام می‌شود."
+    );
+    return;
+  }
+
+  if (text === "/confirmsettings") {
+    await sendMessage(
+      chatId,
+      "برای ثبت تنظیمات، از پنل وب استفاده کنید."
+    );
   }
 }
 
-// --------------------
-// MAIN ROUTES
-// --------------------
+// -------------------------
+// حلقه دریافت پیام‌ها
+// -------------------------
 
-app.get("/", (req, res) => {
-  res.send("VODKA BOT - ROYAL EDITION");
-});
+async function pollingLoop() {
+  if (pollingLoopStarted) return;
+  pollingLoopStarted = true;
+
+  while (true) {
+    if (!pollingEnabled || !TOKEN) {
+      pollingRunning = false;
+      await sleep(3000);
+      continue;
+    }
+
+    pollingRunning = true;
+
+    try {
+      const result = await rubika("getUpdates", {
+        offset: updateOffset,
+        limit: 50
+      });
+
+      const updates = Array.isArray(result.updates)
+        ? result.updates
+        : Array.isArray(result)
+          ? result
+          : [];
+
+      for (const update of updates) {
+        const updateId = Number(
+          update.update_id || update.id || 0
+        );
+
+        if (updateId >= updateOffset) {
+          updateOffset = updateId + 1;
+        }
+
+        const message =
+          update.message ||
+          update.new_message ||
+          update;
+
+        try {
+          await handleMessage(message);
+        } catch (error) {
+          console.error("Message error:", error.message);
+        }
+
+        lastUpdateAt = Date.now();
+      }
+
+      lastError = null;
+      await sleep(updates.length ? 300 : 1200);
+    } catch (error) {
+      lastError = error.message;
+      console.error("Polling error:", error.message);
+      await sleep(5000);
+    }
+  }
+}
+
+// -------------------------
+// وضعیت و آزمایش
+// -------------------------
 
 app.get("/status", (req, res) => {
   res.json({
-    bot: "VODKA BOT",
-    server: "online",
-    tokenConfigured: Boolean(TOKEN),
-    botEnabled: pollingEnabled,
-    polling: pollingLoopRunning
-      ? pollingPhase
-      : "stopped",
-    lastPollingError,
-    lastUpdateAt
+    ok: true,
+    service: "VODKA BOT - ROYAL EDITION",
+    databaseReady,
+    botEnabled: database.settings.botEnabled,
+    pollingEnabled,
+    pollingRunning,
+    lastUpdateAt,
+    lastError,
+    uptime: process.uptime()
   });
 });
 
 app.get("/test-rubika", async (req, res) => {
   try {
-    const bot = await rubika("getMe");
-
+    const result = await rubika("getMe", {});
     res.json({
-      status: "success",
-      message: "Rubika connected",
-      bot
+      ok: true,
+      message: "ارتباط با روبیکا برقرار است.",
+      result
     });
   } catch (error) {
-    console.error("Rubika test failed:", error.message);
-
-    res.status(502).json({
-      status: "error",
-      message: "اتصال به روبیکا ناموفق بود."
+    res.status(500).json({
+      ok: false,
+      message: error.message
     });
   }
 });
 
-// --------------------
-// START / STOP CONTROL
-// --------------------
-
-app.post(
-  "/control/start",
-  requireControlSecret,
-  (req, res) => {
-    console.log("Control start requested", {
-      time: new Date().toISOString()
-    });
-
-    if (!TOKEN) {
-      return res.status(503).json({
-        status: "error",
-        message: "Token missing"
-      });
-    }
-
-    if (pollingEnabled || pollingLoopRunning) {
-      return res.json({
-        status: "success",
-        botEnabled: pollingEnabled,
-        polling: pollingPhase,
-        message: "ربات در حال اجرا یا آماده‌سازی است."
-      });
-    }
-
-    pollingEnabled = true;
-    pollingPhase = "starting";
-    lastPollingError = null;
-
-    console.log("Polling enabled by control request");
-
-    void runPollingLoop();
-
-    return res.json({
-      status: "success",
-      botEnabled: true,
-      polling: "starting",
-      message:
-        "درخواست فعال‌سازی ثبت شد. ابتدا پیام‌های معوق بررسی و رد می‌شوند."
-    });
-  }
-);
-
-app.post(
-  "/control/stop",
-  requireControlSecret,
-  (req, res) => {
-    console.log("Control stop requested", {
-      time: new Date().toISOString()
-    });
-
-    pollingEnabled = false;
-    pollingPhase = "stopping";
-
-    return res.json({
-      status: "success",
-      botEnabled: false,
-      polling: pollingLoopRunning
-        ? "stopping"
-        : "stopped",
-      message: "درخواست توقف ربات ثبت شد."
-    });
-  }
-);
-
-// --------------------
-// DATABASE TEST
-// --------------------
-
-async function databaseTestHandler(req, res) {
+app.get("/test-jsonbin", controlSecret, async (req, res) => {
   try {
-    const groups = await loadGroupSettings();
-
-    console.log("Database test succeeded", {
-      groupsCount: Object.keys(groups).length,
-      time: new Date().toISOString()
-    });
-
-    return res.json({
-      status: "success",
-      message: "JSONBin connected successfully",
-      groupsCount: Object.keys(groups).length
+    await saveDatabase();
+    res.json({
+      ok: true,
+      message: "JSONBin آماده است."
     });
   } catch (error) {
-    console.error("JSONBin test failed:", error.message);
-
-    return res.status(500).json({
-      status: "error",
-      message: "آزمایش دیتابیس ناموفق بود."
+    res.status(500).json({
+      ok: false,
+      message: error.message
     });
+  }
+});
+
+// -------------------------
+// صفحه اصلی
+// -------------------------
+
+app.get("/", (req, res) => {
+  res.redirect("/panel/");
+});
+
+app.get("/health", (req, res) => {
+  res.json({ ok: true });
+});
+
+// -------------------------
+// راه‌اندازی سرور
+// -------------------------
+
+async function startServer() {
+  try {
+    await loadDatabase();
+
+    pollingEnabled =
+      database.settings.pollingEnabled !== false &&
+      database.settings.botEnabled !== false;
+
+    app.listen(PORT, () => {
+      console.log("VODKA BOT server started on port " + PORT);
+      console.log("Panel: /panel/");
+    });
+
+    pollingLoop();
+  } catch (error) {
+    console.error("Startup failed:", error.message);
+    process.exit(1);
   }
 }
 
-app.get(
-  "/test-jsonbin",
-  requireControlSecret,
-  databaseTestHandler
-);
-
-app.post(
-  "/test-jsonbin",
-  requireControlSecret,
-  databaseTestHandler
-);
-
-// --------------------
-// SERVER START
-// --------------------
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `VODKA BOT server started on port ${PORT}`
-  );
-
-  console.log("Bot polling is initially stopped.");
-  console.log("Status endpoint: /status");
-  console.log("Database test endpoint: /test-jsonbin");
-});
+startServer();
